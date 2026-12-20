@@ -390,7 +390,7 @@
   function updateScanLoadingUI() {
     if (ui.tab !== 'scan' || ui.scan.mode !== 'loading') return;
     const stage = SH.clamp(ui.scan.loadingStage, 0, SCAN_STAGES.length - 1);
-    const text = $('#scanLoadingText'); if (text) text.textContent = SCAN_STAGES[stage];
+    const text = $('#scanLoadingText'); if (text) text.textContent = ui.scan.loadingHint || SCAN_STAGES[stage];
     const sub = $('#scanLoadingSub'); if (sub) sub.textContent = stage >= 3 ? '快好了，正在核对每项食物与数值。' : '逐项识别需要一点时间，通常 10–30 秒。';
     $$('.scan-loading-dot').forEach((dot, i) => dot.classList.toggle('active', i <= stage));
   }
@@ -406,7 +406,7 @@
     ui.scan.reqToken++;
     stopScanLoading();
     ui.scan.mode = 'idle'; ui.scan.mealType = autoMealType(); ui.scan.note = ''; ui.scan.preview = null; ui.scan.imageUrl = null;
-    ui.scan.photoIsSample = false; ui.scan.isExample = false; ui.scan.result = null; ui.scan.error = null; ui.scan.loadingStage = 0;
+    ui.scan.photoIsSample = false; ui.scan.isExample = false; ui.scan.result = null; ui.scan.error = null; ui.scan.loadingStage = 0; ui.scan.loadingHint = '';
     if (ui.tab === 'scan') { if (scrollTop) window.scrollTo(0, 0); render(); }
   }
   function scanTopbarHTML(label, action) {
@@ -477,7 +477,7 @@
     return [
       '<div class="scan-topbar"><span class="ai-pill">' + ic('sparkles', 14) + ' AI 正在识餐</span><span class="scan-marker">' + SH.esc(providerHost()) + '</span></div>',
       '<div class="scan-preview is-loading"><img src="' + SH.esc(ui.scan.preview) + '" alt="AI 正在识别的餐食照片"><span class="scan-beam"></span>',
-      '<div class="scan-load-tag"><span class="spinner"></span><span id="scanLoadingText">' + SH.esc(SCAN_STAGES[stage]) + '</span></div></div>',
+      '<div class="scan-load-tag"><span class="spinner"></span><span id="scanLoadingText">' + SH.esc(ui.scan.loadingHint || SCAN_STAGES[stage]) + '</span></div></div>',
       '<div class="loading-copy"><span class="loading-kicker">READING YOUR PLATE</span><h2>正在把这一餐拆开看</h2><p id="scanLoadingSub">' + (stage >= 3 ? '快好了，正在核对每项食物与数值。' : '逐项识别需要一点时间，通常 10–30 秒。') + '</p>',
       '<div class="scan-loading-steps">' + SCAN_STAGES.map((_, i) => '<span class="scan-loading-dot' + (i <= stage ? ' active' : '') + '"></span>').join('') + '</div></div>',
       '<button type="button" class="btn-secondary btn-block btn-lg" disabled>' + ic('clock', 18) + ' 分析中，请稍候</button>',
@@ -851,7 +851,7 @@
       (api.configured ? '<p class="key-saved">' + ic('shield', 14) + ' 已保存 ' + SH.esc(api.masked) + ' <button type="button" class="inline-danger" data-action="clear-key">移除密钥</button></p>' : ''),
       '<label class="form-row"><span class="field-label">对话模型 <em>必填</em></span><input class="input" id="setModel" name="model" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="例如：gpt-4o-mini" value="' + SH.esc(api.model || '') + '"></label>',
       '<label class="form-row"><span class="field-label">识图模型</span><input class="input" id="setVisionModel" name="visionModel" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="留空则同对话模型" value="' + SH.esc(api.visionModel || '') + '"></label>',
-      '<p class="field-hint">识图模型必须支持图片输入，例如视觉版 Qwen-VL、gpt-4o-mini 或 Gemini Flash。API 地址末尾一般以 /v1 结尾，也可以粘贴完整的 /chat/completions 地址。</p>',
+      '<p class="field-hint">识图模型必须支持图片输入。DeepSeek 官方 API 的 V4.1-Flash-1214 请选择 DeepSeek 预设，模型名填 <strong>deepseek-flash</strong>；App 会自动关闭深度思考并启用 JSON 输出。其他服务可填视觉版 Qwen-VL、gpt-4o-mini 或 Gemini Flash。API 地址末尾一般以 /v1 结尾，DeepSeek 可直接填 https://api.deepseek.com，也可以粘贴完整的 /chat/completions 地址。</p>',
       '<div id="connectionStatus" class="connection-status" role="status" aria-live="polite"></div>',
       '<p class="form-error" hidden></p>',
       '<div class="sheet-actions"><button type="button" class="btn-secondary" data-action="test-connection">测试连接</button><button type="submit" class="btn-primary">保存设置</button></div>',
@@ -940,7 +940,7 @@
     ui.scan.reqToken++;
     stopScanLoading();
     ui.scan.mode = 'idle'; ui.scan.mealType = autoMealType(); ui.scan.note = ''; ui.scan.preview = null; ui.scan.imageUrl = null;
-    ui.scan.photoIsSample = false; ui.scan.isExample = false; ui.scan.result = null; ui.scan.error = null; ui.scan.loadingStage = 0;
+    ui.scan.photoIsSample = false; ui.scan.isExample = false; ui.scan.result = null; ui.scan.error = null; ui.scan.loadingStage = 0; ui.scan.loadingHint = '';
   }
   async function resetToEmptyState() {
     ui.dataEpoch = (ui.dataEpoch || 0) + 1;
@@ -998,7 +998,7 @@
       stopScanLoading();
       ui.tab = 'scan';
       ui.scan.mode = 'ready'; ui.scan.preview = dataUrl; ui.scan.imageUrl = null; ui.scan.photoIsSample = false; ui.scan.isExample = false;
-      ui.scan.result = null; ui.scan.error = null; ui.scan.note = ''; ui.scan.loadingStage = 0;
+      ui.scan.result = null; ui.scan.error = null; ui.scan.note = ''; ui.scan.loadingStage = 0; ui.scan.loadingHint = '';
       if (!SH.MEAL_TYPES[ui.scan.mealType]) ui.scan.mealType = autoMealType();
       window.scrollTo(0, 0);
       render();
@@ -1019,6 +1019,89 @@
     e.code = (res && res.code) || 'API_ERROR';
     return e;
   }
+  function isDeepSeekModel(model) {
+    try {
+      const host = new URL(api.baseUrl).hostname.toLowerCase();
+      if (host === 'deepseek.com' || host.endsWith('.deepseek.com')) return true;
+    } catch (e) { /* ignore malformed URL, validation handles it elsewhere */ }
+    return /deepseek/i.test(String(model || ''));
+  }
+  function visionFailureMessage(err, info) {
+    const code = (err && err.code) || '';
+    if (info && info.finishReason === 'length') {
+      return '模型输出被截断，没有生成完整的 JSON。已自动增大输出预算重试仍未完成：可能是深度思考占用了额度，或一次识别的食物太多。请再试一次，或改用非思考模型（DeepSeek 官方 API 请使用 deepseek-flash）。';
+    }
+    if (!info || !info.content) {
+      if (info && info.reasoning) {
+        return '模型只返回了思考过程，没有给出最终 JSON。已自动重试；请确认识图模型支持图片与 JSON 输出（DeepSeek 官方 API 请填写 deepseek-flash）。';
+      }
+      return '模型返回了空内容。已自动重试；可能是识图模型不支持图片输入，或 JSON 输出被服务端过滤了。请检查模型名称后重试。';
+    }
+    if (code === 'NOT_AI_JSON') return '模型返回了普通文字，而不是 JSON。已自动重试；请确认使用支持图片输入与 JSON 输出的识图模型（DeepSeek 官方 API 请填写 deepseek-flash）。';
+    if (code === 'INCOMPLETE_AI_JSON') return '模型返回的 JSON 被截断了，不完整。已自动重试；请再试一次，或减少一次识别的菜品种类。';
+    if (code === 'INVALID_AI_RESULT') return '模型返回了 JSON，但里面没有可用的营养数值。请再试一次，或换一个支持结构化输出的视觉模型。';
+    return '模型返回了内容，但其中没有可解析的 JSON 结果（或结构不符合要求）。已自动重试仍未成功，请再试一次或更换识图模型。';
+  }
+
+  /**
+   * DeepSeek defaults to thinking mode and consumes max_tokens with reasoning.
+   * Other compatible providers may reject those optional fields. Try the
+   * recommended JSON-mode request first, then progressively safer variants.
+   */
+  async function requestVisionParsed(model, preview, note, token) {
+    const deepSeek = isDeepSeekModel(model);
+    let attempt = { jsonMode: true, disableThinking: deepSeek, maxTokens: 4096 };
+    let lastErr = null, lastInfo = null, lastHttp = null;
+    for (let i = 0; i < 3; i++) {
+      if (token !== ui.scan.reqToken) throw SH.appError('操作已取消。', 'CANCELLED');
+      if (i > 0) {
+        ui.scan.loadingHint = lastHttp && [400, 422].includes(Number(lastHttp.status)) ? '当前模型不接受部分参数，正在切换兼容模式重试…' : '模型返回格式不完整，正在自动重试…';
+        ui.scan.loadingStage = 0;
+        updateScanLoadingUI();
+      }
+      const body = SH.buildVisionRequest(model, preview, note, attempt);
+      const res = await Nutri.aiRequest('vision', JSON.stringify(body));
+      if (token !== ui.scan.reqToken) throw SH.appError('操作已取消。', 'CANCELLED');
+      lastHttp = res || null;
+      if (!res || !res.ok) {
+        const status = Number(res && res.status) || 0;
+        // Some compatible gateways reject response_format or thinking with 400.
+        if (i < 2 && (status === 400 || status === 422)) {
+          lastErr = null; lastInfo = null;
+          attempt = i === 0
+            ? { jsonMode: false, disableThinking: deepSeek, maxTokens: 4096 }
+            : { jsonMode: false, disableThinking: false, maxTokens: 8192 };
+          continue;
+        }
+        throw failureError(res);
+      }
+      let payload;
+      try { payload = JSON.parse(res.body); }
+      catch (e) { throw SH.appError('AI 服务返回了无法识别的内容，请检查 API 地址是否正确。', 'BAD_PROVIDER_RESPONSE'); }
+      let info;
+      try { info = SH.inspectAssistantPayload(payload); }
+      catch (e) {
+        if (e.code === 'PROVIDER_ERROR') throw e;
+        lastErr = e; lastInfo = null;
+        if (i < 2) { attempt = { jsonMode: false, disableThinking: deepSeek, maxTokens: i === 0 ? 4096 : 8192 }; continue; }
+        throw e;
+      }
+      lastInfo = info; lastErr = null;
+      let parsed = null, parseError = null;
+      if (info.content) {
+        try { parsed = SH.parseVisionContent(info.content); } catch (e) { parseError = e; }
+      }
+      // JSON Output may blank non-JSON content (even with finish_reason=stop).
+      // If the provider left the would-be JSON only inside reasoning_content, try it.
+      if (!parsed && !info.content && info.reasoning) {
+        try { parsed = SH.parseVisionContent(info.reasoning); } catch (e) { if (!parseError) parseError = e; }
+      }
+      if (parsed) return parsed;
+      lastErr = parseError || SH.appError('模型没有返回可用的 JSON 结果。', 'EMPTY_RESPONSE');
+      if (i < 2) attempt = { jsonMode: false, disableThinking: deepSeek, maxTokens: i === 0 ? 4096 : 8192 };
+    }
+    throw SH.appError(visionFailureMessage(lastErr, lastInfo), (lastErr && lastErr.code) || 'INVALID_AI_JSON');
+  }
   async function startRecognition() {
     if (ui.scan.mode === 'loading') return;
     if (!ui.scan.preview) return;
@@ -1031,19 +1114,12 @@
     const token = ++ui.scan.reqToken;
     const model = api.visionModel || api.model;
     if (!model) { toast('请先在 AI 设置里填写识图模型。', 'info'); openSettingsSheet(); return; }
-    ui.scan.mode = 'loading'; ui.scan.error = null; ui.scan.loadingStage = 0;
+    ui.scan.mode = 'loading'; ui.scan.error = null; ui.scan.loadingStage = 0; ui.scan.loadingHint = '';
     startScanTicker();
     if (ui.tab === 'scan') { window.scrollTo(0, 0); render(); }
     try {
-      const body = SH.buildVisionRequest(model, preview, ui.scan.note);
-      const res = await Nutri.aiRequest('vision', JSON.stringify(body));
+      const parsed = await requestVisionParsed(model, preview, ui.scan.note, token);
       if (token !== ui.scan.reqToken) return;
-      if (!res || !res.ok) throw failureError(res);
-      let payload;
-      try { payload = JSON.parse(res.body); }
-      catch (e) { throw SH.appError('AI 服务返回了无法识别的内容，请检查 API 地址是否正确。', 'BAD_PROVIDER_RESPONSE'); }
-      const content = SH.extractAssistantText(payload);
-      const parsed = SH.parseVisionContent(content);
       if (!parsed.isFood) {
         ui.scan.mode = 'error'; ui.scan.error = { type: 'notfood', message: parsed.reason };
       } else {
@@ -1051,11 +1127,13 @@
       }
     } catch (e) {
       if (token !== ui.scan.reqToken) return;
+      if (e && e.code === 'CANCELLED') return;
       ui.scan.mode = 'error';
       ui.scan.error = { type: 'api', message: (e && e.message) || '请求失败，请稍后再试。' };
     } finally {
       if (token === ui.scan.reqToken) {
         stopScanLoading();
+        ui.scan.loadingHint = '';
         if (ui.tab === 'scan') { window.scrollTo(0, 0); render(); }
       }
     }
@@ -1152,17 +1230,33 @@
     ui.tab = 'chat'; window.scrollTo(0, 0); render();
     await requestCoachReply();
   }
+  function isOptionalParamRejection(res) {
+    const status = Number(res && res.status) || 0;
+    if (status !== 400 && status !== 422) return false;
+    const text = String((res && res.error) || '') + ' ' + String((res && res.body) || '');
+    return /response_format|json_object|thinking|reasoning_effort|unknown|unrecognized|unsupported|not support|extra|invalid.*(?:param|field)|bad request|未知|不支持|非法|参数/i.test(text);
+  }
   async function requestCoachReply() {
     const epoch = ui.dataEpoch || 0;
     try {
-      const body = SH.buildChatRequest(api.model);
-      const res = await Nutri.aiRequest('chat', JSON.stringify(body));
+      const deepSeek = isDeepSeekModel(api.model);
+      let res = await Nutri.aiRequest('chat', JSON.stringify(SH.buildChatRequest(api.model, { disableThinking: deepSeek })));
+      if (epoch !== (ui.dataEpoch || 0)) { ui.chatSending = false; return; }
+      if ((!res || !res.ok) && deepSeek && isOptionalParamRejection(res)) {
+        // A third-party DeepSeek-compatible gateway may not know the `thinking` extension.
+        res = await Nutri.aiRequest('chat', JSON.stringify(SH.buildChatRequest(api.model, { disableThinking: false })));
+      }
       if (epoch !== (ui.dataEpoch || 0)) { ui.chatSending = false; return; }
       if (!res || !res.ok) throw failureError(res);
       let payload;
       try { payload = JSON.parse(res.body); }
       catch (e) { throw SH.appError('AI 服务返回了无法识别的内容，请检查 API 地址是否正确。', 'BAD_PROVIDER_RESPONSE'); }
-      const reply = SH.extractAssistantText(payload);
+      const info = SH.inspectAssistantPayload(payload);
+      if (!info.content) {
+        if (info.finishReason === 'length') throw SH.appError('模型的思考过程用完了输出额度，没有返回最终回复。请重试或更换非思考模型。', 'THINKING_TRUNCATED');
+        throw SH.appError(info.reasoning ? '模型只返回了思考过程，没有给出最终回复。请重试或更换非思考模型。' : '模型没有返回可显示的内容，请重试或更换模型。', 'EMPTY_RESPONSE');
+      }
+      const reply = info.content;
       state.chat.push({ id: SH.uid('msg'), role: 'assistant', content: reply, ts: Date.now() });
     } catch (e) {
       if (epoch !== (ui.dataEpoch || 0)) { ui.chatSending = false; return; }

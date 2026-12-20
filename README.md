@@ -8,16 +8,16 @@
 
 ## 直接安装
 
-- 安装包：[dist/shike-1.0.0.apk](dist/shike-1.0.0.apk)
-- 版本：`1.0.0`（versionCode 1）
+- 安装包：[dist/shike-1.0.1.apk](dist/shike-1.0.1.apk)
+- 版本：`1.0.1`（versionCode 2）
 - 大小：621,054 字节（约 0.59 MiB）
-- SHA-256：`068e01653da12b64392cdc143afa15850a165fae1b6eb71ef1690132b4655968`
+- SHA-256：`b0d2eca0cc9e0bb9d7bcf3b3094d0a077f985d80d9af28aff935031935276bb8`
 - 系统要求：Android 8.0 及以上（minSdk 26，targetSdk 34）；已在 Android 13（API 33）模拟器上实测核心流程
 - 权限：只申请 `INTERNET`。相册/文件通过系统选择器读取，拍照交给系统相机，不申请全盘存储或相机权限
 - 签名：自签名发布证书，证书主题 `CN=Shike, OU=Mobile, O=Shike, L=Shanghai, ST=Shanghai, C=CN`，APK Signature Scheme v2 + v3 验证通过
 
 ```powershell
-adb install -r .\dist\shike-1.0.0.apk
+adb install -r .\dist\shike-1.0.1.apk
 ```
 
 也可以把 APK 发送到手机上，允许“安装未知来源应用”后安装。首次打开会看到引导页；没有 API Key 也可以先点**先体验示例**，体验完整界面与示例识别结果。
@@ -60,13 +60,26 @@ adb install -r .\dist\shike-1.0.0.apk
 - 对话：`POST {API 地址}/chat/completions`
 - 测试连接：`GET {API 地址}/models`（只验证地址、密钥和模型列表，不消耗生成额度）
 - 识图：同一 `chat/completions`，消息里带 `image_url` 的 `data:image/jpeg;base64,...`，要求模型只返回 JSON
-- 预设：硅基流动、阿里云百炼、OpenAI、OpenRouter、自定义。预设只填入地址和示例模型名，**都可以修改**；模型名称随服务商调整，若不可用请换成该服务商当前支持对话/视觉的模型
-- API 地址一般以 `/v1` 结尾，也可直接粘贴完整 `/chat/completions` 地址（会自动去掉末尾这一段）
+- 预设：DeepSeek、硅基流动、阿里云百炼、OpenAI、OpenRouter、自定义。预设只填入地址和示例模型名，**都可以修改**；模型名称随服务商调整，若不可用请换成该服务商当前支持对话/视觉的模型
+- API 地址一般以 `/v1` 结尾；DeepSeek 官方 API 可直接填 `https://api.deepseek.com`。也可直接粘贴完整 `/chat/completions` 地址（会自动去掉末尾这一段）
 - 非本机地址强制 HTTPS；仅 `localhost`、`127.0.0.1`、`10.0.2.2` 允许 HTTP，用于本机调试
 - 识图模型可单独填写；留空则沿用对话模型。若对话模型是纯文本模型，请务必另填支持图片输入的视觉模型
 - 测试连接失败不会阻止你保存；有些兼容服务不提供 `/models`，可直接保存后在教练里试聊
 
 请求参数为常见的 `temperature` 与 `max_tokens`，兼容性由所选服务决定。模型服务返回的 401/403、404、429、400/422、5xx 与网络/超时错误，界面都会给出中文说明；失败请求会保留为可重试的气泡或错误卡片，不会丢失当前照片或记录。
+
+### DeepSeek（V4.1-Flash-1214）识图提示“返回值不是 JSON”怎么办
+
+**先检查模型名称。** 截至 2026-12，DeepSeek 官方 API 里 V4.1-Flash-1214 对应的模型 ID 是 `deepseek-flash`，不是 `deepseek-1214`。在「我的 → AI 服务」里点 **DeepSeek** 预设并保存（API Key 留空表示保留已保存的那一把），地址为 `https://api.deepseek.com`，对话模型和识图模型都填 `deepseek-flash`。如果你用的是第三方兼容网关、它确实把模型命名为 `deepseek-1214`，可以保留网关地址和该模型名；App 会根据模型名里的 `deepseek` 自动启用下面的兼容处理。
+
+v1.0.1 已针对这个报错做了四层修复：
+
+1. **JSON 模式**：识图请求自动携带 `response_format: {"type":"json_object"}`（提示词里同时保留 `json` 字样与结构示例），让支持该参数的模型在服务端约束输出。
+2. **关闭 DeepSeek 思考模式**：DeepSeek V4.1 Flash 在请求未显式指定时默认开启思考；原版只给 2600 `max_tokens`，思考很容易把额度用完，最终 `content` 为空，页面却把 `reasoning_content` 当答案解析。现在对 DeepSeek 自动加 `thinking: {"type":"disabled"}`，识图预算提高到 4096，并只把最终 `content` 当作结果。
+3. **自动重试兼容**：如果兼容服务拒绝 `response_format` 或 `thinking` 参数（400/422），自动去掉它们重试；若返回空内容、被截断（`finish_reason=length`）或不是 JSON，自动换兼容请求 / 把输出预算提高到 8192 再试，最多 3 次；加载动画下方会提示“正在自动重试”。教练对话同样会在 DeepSeek 下关闭思考，并在网关拒绝该参数时回退。
+4. **更稳的本地解析**：从整段文本中扫描所有完整的 `{...}` 候选并选最后一个结构正确的对象，兼容 Markdown 代码围栏、前后说明、示例 JSON 回显、尾随逗号；截断 JSON、普通文字、空回复、推理文字会分别给出明确的中文原因，不再笼统报“不是 JSON”。解析失败不会写入任何记录。
+
+配置后可先在「教练」Tab 发一句“你好”确认基础连通，再用一张真实餐食照片测试识图。如果仍失败，错误卡会说明是空内容、输出截断、普通文字还是结构不符合要求；若是第三方网关，请确认它至少支持 OpenAI 的 `image_url` 图片块和 JSON 输出。
 
 ### API Key 与隐私
 
@@ -153,7 +166,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build-android.ps1 `
 4. 用 D8 生成 `classes.dex`
 5. **显式用正斜杠**把 assets 写入 APK（Windows 版 aapt2 的 `-A` 会把反斜杠写进 zip 条目，导致 AssetManager 找不到文件；脚本已绕开此坑）
 6. `zipalign`、`apksigner` 签名并用 v2/v3 验证
-7. 输出 `dist/shike-1.0.0.apk` 与 SHA-256
+7. 输出 `dist/shike-1.0.1.apk` 与 SHA-256
 
 ### 签名密钥说明
 
@@ -173,6 +186,15 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build-android.ps1 `
 - 教练对话、连接测试、API 地址校验、401 错误气泡与重试、非食物图片提示
 - 所有测试断言通过，控制台无异常
 
+**v1.0.1 · DeepSeek JSON 回归（浏览器 + 本地模拟服务 + Node 单测）**
+
+- 模型名 `deepseek-1214`：请求体确认包含 `response_format.json_object`、`thinking.disabled`、`max_tokens: 4096`，带 Markdown 围栏 + `reasoning_content` 的回复解析成功
+- 普通模型：不发 DeepSeek 专属 `thinking` 字段；JSON 模式把 `content` 清空为空格时自动改用普通请求并解析成功
+- DeepSeek 兼容网关依次拒绝 `response_format`、`thinking` 时，第三次完全兼容请求成功
+- `finish_reason=length` 截断 / 推理文字未结束：自动重试至 8192 预算，DeepSeek 在重试中始终保持关闭思考；持续只有推理无最终 JSON 时显示可操作原因
+- DeepSeek 教练对话关闭思考；网关拒绝 `thinking` 时自动回退；普通教练对话与离线示例识餐回归通过
+- JSON 解析单测：围栏与说明文字、schema 示例回显、字符串内标点、尾随逗号、截断/非 JSON 区分、仅推理内容等
+
 **Android 实机形态（Android 13 / API 33 Google APIs x86_64 模拟器，WHPX）**
 
 - APK 安装、启动、离线资产渲染；Android WebView 中界面与浏览器一致
@@ -183,7 +205,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build-android.ps1 `
 
 **验证边界**
 
-- 没有使用真实服务商的付费 API Key；真实的 OpenAI、硅基流动、百炼、OpenRouter 账号需要你自行填入验证。模拟服务覆盖了标准 OpenAI 兼容请求/响应与 401、非食物等错误形态
+- 没有使用真实服务商的付费 API Key；真实的 DeepSeek、OpenAI、硅基流动、百炼、OpenRouter 账号需要你自行填入验证。模拟服务覆盖了标准 OpenAI 兼容请求/响应、401、非食物及 DeepSeek JSON/思考模式的各类边界形态；v1.0.1 的回归在浏览器端完成，未重新跑完整 Android 模拟器端到端流程（原生层未改动，APK 用同一脚本重新构建并验证签名）
 - 系统相册路径已实测；**相机拍照**路径走的是 Android 标准 `ACTION_IMAGE_CAPTURE` + 自定义 FileProvider URI 授权，但制作时的无界面模拟器虚拟相机应用自身崩溃/卡顿，未能完成相机拍照取回整条链路。请在带可用相机的真机上复测拍照；若相机应用不可用，代码会尝试回退到系统文件选择器
 - 模拟器为软件渲染，首次冷启动 WebView 可能比真机慢；冷启动后界面正常
 - 营养与热量均为估算，BMI/BMR/TDEE/MET 消耗为公式参考，不构成医疗诊断或个体化处方
@@ -193,7 +215,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build-android.ps1 `
 ```text
 shike/
 ├─ dist/
-│  └─ shike-1.0.0.apk            可直接安装的签名 APK
+│  └─ shike-1.0.1.apk            可直接安装的签名 APK
 ├─ docs/
 │  ├─ overview.png               产品总览
 │  ├─ 设计说明.md
@@ -224,7 +246,7 @@ shike/
 - 这是单机应用：没有账号、云同步与多设备合并；卸载应用会一起删除本地记录（请先导出备份）
 - 备份不含餐食照片；照片只存在本机 IndexedDB
 - 识餐、教练共用一个 OpenAI 兼容服务与同一把 Key；暂不支持为两者分别选不同服务商
-- 模型输出偶发不合法 JSON 时会给出明确错误并允许重试，不静默丢弃
+- 模型输出不合法 JSON 时已支持自动重试、兼容回退、区间解析与分类错误提示；持续失败时会明确告知原因，不静默丢弃或写入猜测数据
 - 还未实现条码扫描、常见食物数据库、饮水记录、周期报告、CSV 导出、小组/教练共享等功能
 - 后续可优先考虑：常见食物离线库与快速复用、可选端到端加密云备份、自定义模型参数模板（不同服务商 `max_tokens` 差异）、练习计划与提醒
 
