@@ -1,10 +1,14 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '1.1.0';
+  const APP_VERSION = '1.2.0';
   const STORAGE_KEY = 'shike.state.v1';
   const PREVIEW_CONFIG_KEY = 'shike.preview.api.v1';
   const AUTH_KEY = 'shike.auth.v1';
+  const UPDATE_CONFIG = {
+    api: 'https://api.github.com/repos/CHIANG14/Shike/releases/latest',
+    page: 'https://github.com/CHIANG14/Shike/releases/latest'
+  };
   // Supabase project URL and public "anon" key. RLS policies in supabase/schema.sql
   // restrict every row to its authenticated owner, so these two values are public by design.
   const CLOUD_CONFIG = {
@@ -14,6 +18,19 @@
   const IMAGE_DB = 'shike.images.v1';
   const IMAGE_STORE = 'images';
   let state = null;
+
+  function versionParts(v) {
+    return String(v == null ? '' : v).trim().replace(/^v/i, '').split(/[^0-9]+/).filter(Boolean).map(Number);
+  }
+  function compareVersions(a, b) {
+    const pa = versionParts(a), pb = versionParts(b);
+    const n = Math.max(pa.length, pb.length);
+    for (let i = 0; i < n; i++) {
+      const x = pa[i] || 0, y = pb[i] || 0;
+      if (x !== y) return x > y ? 1 : -1;
+    }
+    return 0;
+  }
 
   const MEAL_ORDER = ['breakfast', 'lunch', 'dinner', 'snack'];
   const MEAL_TYPES = {
@@ -942,7 +959,8 @@
   }
 
   window.SH = {
-    APP_VERSION, STORAGE_KEY, PREVIEW_CONFIG_KEY, AUTH_KEY, CLOUD_CONFIG, MEAL_ORDER, MEAL_TYPES, ACTIVITY_LEVELS, WORKOUT_TYPES, CONFIG_PRESETS, AI_TEXT_IMPORT_EXAMPLE, RGB,
+    APP_VERSION, STORAGE_KEY, PREVIEW_CONFIG_KEY, AUTH_KEY, UPDATE_CONFIG, CLOUD_CONFIG, MEAL_ORDER, MEAL_TYPES, ACTIVITY_LEVELS, WORKOUT_TYPES, CONFIG_PRESETS, AI_TEXT_IMPORT_EXAMPLE, RGB,
+    compareVersions,
     dateKey, parseDateKey, isDateKey, addDays, todayKey, nowTime, startOfWeek, weekDates, WEEKDAY_SHORT, dateLabel, dateFullLabel, relativeDayLabel,
     pad2, clamp, round1, roundInt, cleanNum, esc, cleanText, fmtInt, fmt1, fmtSmart, fmtKcal, fmtMacroRange, fmtGramsRange, fmtKcalRange, rangeUnit, uid, appError, normalizeBaseUrl,
     setState(s) { state = s; },

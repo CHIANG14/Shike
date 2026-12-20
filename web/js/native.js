@@ -148,6 +148,14 @@
     async saveBackup(json) {
       if (!isNative()) return previewSaveBackup(json);
       return callNative('saveBackup', [json], 180000);
+    },
+    async downloadUpdate(url, sha256, version) {
+      if (!isNative()) return { ok: false, code: 'BROWSER_PREVIEW', error: '浏览器预览无法安装 APK；请使用 Android 版，或打开发布页下载。' };
+      return callNative('downloadUpdate', [url, sha256, version], 180000);
+    },
+    async installUpdate(fileName) {
+      if (!isNative()) return { ok: false, code: 'BROWSER_PREVIEW', error: '浏览器预览无法打开系统安装器。' };
+      return callNative('installUpdate', [fileName], 30000);
     }
   };
 

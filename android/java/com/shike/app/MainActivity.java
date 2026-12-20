@@ -8,6 +8,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.MediaStore;
+import android.provider.Settings;
 import android.view.View;
 import android.view.Window;
 import android.webkit.JavascriptInterface;
@@ -25,6 +26,7 @@ import org.json.JSONObject;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -33,6 +35,7 @@ import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -52,6 +55,8 @@ public class MainActivity extends Activity {
     private static final int REQ_SAVE_BACKUP = 4103;
     private static final int MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
     private static final int MAX_REQUEST_BYTES = 6 * 1024 * 1024;
+    private static final long MAX_UPDATE_BYTES = 40L * 1024 * 1024;
+    private static final int MAX_UPDATE_REDIRECTS = 5;
 
     private WebView webView;
     private ApiConfigStore configStore;
@@ -193,6 +198,7 @@ public class MainActivity extends Activity {
             // Cloud sync is the only direct web-layer network path: Supabase Auth + PostgREST over HTTPS.
             // Local hosts are allowed for browser/emulator development. Everything else stays blocked.
             if ("https".equalsIgnoreCase(scheme) && (host.equals("supabase.co") || host.endsWith(".supabase.co"))) return null;
+            if ("https".equalsIgnoreCase(scheme) && host.equals("api.github.com")) return null;
             if (("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)) &&
                 ("127.0.0.1".equals(host) || "localhost".equals(host) || "10.0.2.2".equals(host))) return null;
             if ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)) {
@@ -503,6 +509,124 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void downloadUpdate(final String callbackId, final String urlString, final String expectedSha, final String version) {
+            executor.execute(() -> {
+                JSONObject out = new JSONObject();
+                HttpURLConnection conn = null;
+                File temp = null;
+                try {
+                    String sha = expectedSha == null ? "" : expectedSha.trim().toLowerCase(Locale.US);
+                    if (sha.startsWith("sha256:")) sha = sha.substring(7);
+                    if (!sha.matches("[0-9a-f]{64}")) throw new IllegalArgumentException("更新包缺少合法的 SHA-256 校验值，已取消下载。");
+                    String v = version == null ? "" : version.replaceAll("[^0-9A-Za-z._-]", "");
+                    if (v.length() > 24) v = v.substring(0, 24);
+                    if (v.isEmpty()) v = "update";
+                    String current = urlString == null ? "" : urlString.trim();
+                    if (current.isEmpty()) throw new IllegalArgumentException("更新下载地址为空。");
+                    File dir = new File(getCacheDir(), "updates");
+                    if (!dir.exists() && !dir.mkdirs()) throw new IOException("无法创建更新缓存目录。");
+                    File target = new File(dir, "shike-update-" + v + ".apk");
+                    temp = new File(dir, target.getName() + ".part");
+                    if (temp.exists()) temp.delete();
+                    boolean finished = false;
+                    for (int hop = 0; hop <= MAX_UPDATE_REDIRECTS; hop++) {
+                        URL u = new URL(current);
+                        if (!isAllowedUpdateUrl(u)) throw new IllegalArgumentException("更新下载地址不是允许的 GitHub 来源。");
+                        conn = (HttpURLConnection) u.openConnection();
+                        conn.setInstanceFollowRedirects(false);
+                        conn.setConnectTimeout(15000);
+                        conn.setReadTimeout(120000);
+                        conn.setRequestProperty("Accept", "application/octet-stream");
+                        conn.setRequestProperty("User-Agent", "ShikeAndroid/1.0");
+                        int code = conn.getResponseCode();
+                        if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                            String loc = conn.getHeaderField("Location");
+                            if (loc == null || loc.isEmpty()) throw new IOException("更新下载重定向无效。");
+                            current = new URL(u, loc).toString();
+                            conn.disconnect(); conn = null;
+                            continue;
+                        }
+                        if (code < 200 || code >= 300) throw new IOException("更新包下载失败（HTTP " + code + "）。");
+                        long total = conn.getContentLengthLong();
+                        if (total > MAX_UPDATE_BYTES) throw new IOException("更新包过大。");
+                        MessageDigest md = MessageDigest.getInstance("SHA-256");
+                        long bytes = 0;
+                        try (InputStream in = conn.getInputStream(); FileOutputStream fos = new FileOutputStream(temp)) {
+                            byte[] buf = new byte[64 * 1024];
+                            int n;
+                            while ((n = in.read(buf)) != -1) {
+                                bytes += n;
+                                if (bytes > MAX_UPDATE_BYTES) throw new IOException("更新包过大。");
+                                fos.write(buf, 0, n);
+                                md.update(buf, 0, n);
+                            }
+                        }
+                        if (bytes <= 0) throw new IOException("更新包为空。");
+                        StringBuilder hex = new StringBuilder();
+                        for (byte b : md.digest()) hex.append(String.format(Locale.US, "%02x", b));
+                        String actual = hex.toString();
+                        if (!actual.equals(sha)) {
+                            temp.delete();
+                            throw new IOException("更新包校验未通过（SHA-256 不一致），请稍后重试。");
+                        }
+                        if (target.exists()) target.delete();
+                        if (!temp.renameTo(target)) throw new IOException("无法保存更新包。");
+                        out.put("ok", true).put("fileName", target.getName()).put("bytes", bytes).put("sha256", actual).put("version", v);
+                        deliver(callbackId, out);
+                        finished = true;
+                        break;
+                    }
+                    if (!finished) throw new IOException("更新下载重定向过多。");
+                } catch (Exception e) {
+                    if (temp != null && temp.exists()) temp.delete();
+                    String msg;
+                    if (e instanceof SocketTimeoutException) msg = "下载更新超时，请检查网络后重试。";
+                    else if (e instanceof UnknownHostException) msg = "无法连接更新服务器，请检查网络。";
+                    else msg = safeMessage(e);
+                    errorOut(out, msg, "UPDATE_DOWNLOAD");
+                    deliver(callbackId, out);
+                } finally {
+                    if (conn != null) conn.disconnect();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void installUpdate(final String callbackId, final String fileName) {
+            runOnUiThread(() -> {
+                JSONObject out = new JSONObject();
+                try {
+                    if (fileName == null || !fileName.endsWith(".apk") || fileName.contains("/") || fileName.contains("\\") || fileName.contains("..")) {
+                        throw new IllegalArgumentException("更新文件无效。");
+                    }
+                    File dir = new File(getCacheDir(), "updates");
+                    File file = new File(dir, fileName);
+                    if (!file.exists() || file.length() <= 0) throw new IOException("更新包不存在，请重新下载。");
+                    if (!file.getCanonicalPath().startsWith(dir.getCanonicalPath() + File.separator)) throw new IOException("更新文件无效。");
+                    if (Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
+                        try {
+                            Intent settings = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName()));
+                            settings.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                            startActivity(settings);
+                        } catch (Exception ignored) { }
+                        errorOut(out, "需要允许“食刻”安装未知应用：请在刚打开的设置页打开开关，返回后再点“授权后安装”。", "INSTALL_PERMISSION");
+                        deliver(callbackId, out);
+                        return;
+                    }
+                    Uri uri = ShikeFileProvider.uriForUpdateFile(MainActivity.this, getPackageName() + AUTHORITY_SUFFIX, file);
+                    Intent intent = new Intent(Intent.ACTION_VIEW);
+                    intent.setDataAndType(uri, "application/vnd.android.package-archive");
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    startActivity(intent);
+                    out.put("ok", true);
+                } catch (Exception e) {
+                    errorOut(out, "无法打开系统安装器：" + safeMessage(e), "UPDATE_INSTALL");
+                }
+                deliver(callbackId, out);
+            });
+        }
+
+        @JavascriptInterface
         public void saveBackup(final String callbackId, final String json) {
             // All backup dialog fields are touched on the main thread.
             runOnUiThread(() -> {
@@ -530,6 +654,18 @@ public class MainActivity extends Activity {
                 }
             });
         }
+    }
+
+    private static boolean isAllowedUpdateUrl(URL u) {
+        String scheme = u.getProtocol() == null ? "" : u.getProtocol().toLowerCase(Locale.US);
+        String host = u.getHost() == null ? "" : u.getHost().toLowerCase(Locale.US);
+        if ("https".equals(scheme)) {
+            return "github.com".equals(host) || "api.github.com".equals(host)
+                    || "objects.githubusercontent.com".equals(host)
+                    || "release-assets.githubusercontent.com".equals(host);
+        }
+        if ("http".equals(scheme)) return "127.0.0.1".equals(host) || "localhost".equals(host) || "10.0.2.2".equals(host);
+        return false;
     }
 
     private void deliver(String callbackId, JSONObject payload) {

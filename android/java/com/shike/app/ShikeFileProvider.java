@@ -14,30 +14,41 @@ import java.io.FileNotFoundException;
 import java.io.IOException;
 
 /**
- * A tiny, app-private FileProvider for one temporary camera output file.
- * Avoids pulling AndroidX into an intentionally small app.
+ * A tiny, app-private FileProvider for the camera output file and downloaded
+ * update APK. Avoids pulling AndroidX into an intentionally small app.
  */
 public class ShikeFileProvider extends ContentProvider {
-    private static final String DIR = "camera";
+    private static final String DIR_CAMERA = "camera";
+    private static final String DIR_UPDATES = "updates";
 
     static Uri uriForCameraFile(Context context, String authority, File file) throws IOException {
-        File dir = new File(context.getCacheDir(), DIR);
+        return uriForFile(context, authority, file, DIR_CAMERA);
+    }
+
+    static Uri uriForUpdateFile(Context context, String authority, File file) throws IOException {
+        return uriForFile(context, authority, file, DIR_UPDATES);
+    }
+
+    private static Uri uriForFile(Context context, String authority, File file, String dirName) throws IOException {
+        if (file == null) throw new IOException("missing file");
+        File dir = new File(context.getCacheDir(), dirName);
         String dirPath = dir.getCanonicalPath();
         String filePath = file.getCanonicalPath();
-        if (!filePath.startsWith(dirPath + File.separator)) throw new IOException("camera file outside its directory");
-        return new Uri.Builder().scheme("content").authority(authority).appendPath(DIR).appendPath(file.getName()).build();
+        if (!filePath.startsWith(dirPath + File.separator)) throw new IOException("file outside its directory");
+        return new Uri.Builder().scheme("content").authority(authority).appendPath(dirName).appendPath(file.getName()).build();
     }
 
     private File resolve(Uri uri) throws FileNotFoundException {
         if (uri == null || uri.getPathSegments() == null || uri.getPathSegments().size() != 2
-                || !DIR.equals(uri.getPathSegments().get(0))) throw new FileNotFoundException("bad camera uri");
+                || (!DIR_CAMERA.equals(uri.getPathSegments().get(0)) && !DIR_UPDATES.equals(uri.getPathSegments().get(0)))) throw new FileNotFoundException("bad file uri");
+        String dirName = uri.getPathSegments().get(0);
         String name = uri.getPathSegments().get(1);
         if (name == null || name.isEmpty() || name.contains("/") || name.contains("\\") || name.contains("..")) {
-            throw new FileNotFoundException("bad camera filename");
+            throw new FileNotFoundException("bad filename");
         }
         Context ctx = getContext();
         if (ctx == null) throw new FileNotFoundException("no context");
-        File dir = new File(ctx.getCacheDir(), DIR);
+        File dir = new File(ctx.getCacheDir(), dirName);
         File out = new File(dir, name);
         try {
             if (!out.getCanonicalPath().startsWith(dir.getCanonicalPath() + File.separator)) throw new FileNotFoundException("bad path");
@@ -47,7 +58,11 @@ public class ShikeFileProvider extends ContentProvider {
 
     @Override public boolean onCreate() { return true; }
 
-    @Override public String getType(Uri uri) { return "image/jpeg"; }
+    @Override public String getType(Uri uri) {
+        if (uri != null && uri.getPathSegments() != null && !uri.getPathSegments().isEmpty()
+                && DIR_UPDATES.equals(uri.getPathSegments().get(0))) return "application/vnd.android.package-archive";
+        return "image/jpeg";
+    }
 
     @Override public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
         File file = resolve(uri);

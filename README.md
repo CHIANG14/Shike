@@ -6,20 +6,20 @@
 
 ![食刻 · 产品总览](docs/overview.png)
 
-> 总览图沿用 v1.0 的界面排布；v1.1.0 新增的运动记录主页视图、粘贴 AI 识图文字与云同步，最新界面见下方[界面导览](#界面导览)。
+> 总览图沿用 v1.0 的界面排布；v1.1.0 新增的运动记录主页视图、粘贴 AI 识图文字与云同步，v1.2.0 新增应用内「检查更新」，最新界面见下方[界面导览](#界面导览)。
 
 ## 直接安装
 
-- 安装包：[dist/shike-1.1.0.apk](dist/shike-1.1.0.apk)
-- 版本：`1.1.0`（versionCode 3）
-- 大小：641,534 字节（约 0.61 MiB）
-- SHA-256：`323676ace0cecff6beaa1dfa80ee5075a017187f1cc712fdbaf72e83f9c1709c`
+- 安装包：[dist/shike-1.2.0.apk](dist/shike-1.2.0.apk)
+- 版本：`1.2.0`（versionCode 4）
+- 大小：645,630 字节（约 0.62 MiB）
+- SHA-256：`9ed8db48b90129af38f95f6c223e3cb83dbc1dd61069dd7e44647c01aaf8254e`
 - 系统要求：Android 8.0 及以上（minSdk 26，targetSdk 34）；已在 Android 13（API 33）模拟器上实测核心流程
-- 权限：只申请 `INTERNET`。相册/文件通过系统选择器读取，拍照交给系统相机，不申请全盘存储或相机权限
+- 权限：`INTERNET` 与 `REQUEST_INSTALL_PACKAGES`（后者仅用于应用内更新，必须经系统安装器由你确认）；相册/文件通过系统选择器读取，拍照交给系统相机，不申请全盘存储或相机权限
 - 签名：自签名发布证书，证书主题 `CN=Shike, OU=Mobile, O=Shike, L=Shanghai, ST=Shanghai, C=CN`，APK Signature Scheme v2 + v3 验证通过
 
 ```powershell
-adb install -r .\dist\shike-1.1.0.apk
+adb install -r .\dist\shike-1.2.0.apk
 ```
 
 也可以把 APK 发送到手机上，允许“安装未知来源应用”后安装。首次打开会看到引导页；没有 API Key 也可以先点**先体验示例**，体验完整界面与示例识别结果。
@@ -33,6 +33,7 @@ adb install -r .\dist\shike-1.1.0.apk
 | 粘贴 AI 识图结果 | **v1.1.0 新增**：把其他 AI 识图后给出的食物、估重、热量与营养文字粘贴进来（表格、列表或自然语言），由已配置的对话模型整理为同样的可勾选食物清单；支持未逐项给出的蛋白/脂肪/碳水由 AI 补齐，保留原文误差提醒，保存为新餐或并入已有餐次 |
 | 运动记录 | **v1.1.0 升级**：运动记录从“我的”移到主页，支持**日 / 周 / 月**视图切换、上一周期/下一周期浏览、分时段/每日/每周消耗柱状图、次数/时长/消耗汇总与记录列表；可从主页直接记运动 |
 | 账号与云同步 | **v1.1.0 新增**：可选邮箱 + 密码登录（Supabase Auth）；登录后饮食、训练、体重、档案、目标与教练对话自动保存到账号，多设备按记录合并；删除会同步到其他设备；登出保留本机记录，换账号会提示覆盖 |
+| 应用内检查更新 | **v1.2.0 新增**：我的 → 关于与更新 → 检查更新；对比 GitHub Releases 最新版本，展示更新说明，应用内下载 APK、校验 SHA-256 后调起系统安装器；不静默安装 |
 | 饮食记录 | 一周日期条；按餐次分组展示食物清单与营养合计；手动加一餐、给已有餐次加食物、调整任意食物、删除整餐；同一天可由多餐组成 |
 | 目标与身体 | 每日热量与三大营养素目标；昵称、性别、年龄、身高、当前体重、目标体重、活动水平；计算 BMI（中国成人参考）、基础代谢 BMR（Mifflin–St Jeor）与每日消耗估算 TDEE；体重历史与趋势曲线 |
 | 健身 | 跑步、力量训练、快走、骑行、游泳、跳绳、瑜伽/拉伸、其他运动；按 MET 与体重估算消耗，可覆盖；训练记录可删除；当日运动消耗计入可摄入能量 |
@@ -132,6 +133,25 @@ v1.0.1 已针对这个报错做了四层修复：
 
 后端使用 **Supabase**。部署 / 配置步骤、RLS 验证与同步协议见 [supabase/README.md](supabase/README.md)；SQL 结构在 [supabase/schema.sql](supabase/schema.sql)。新版 Supabase 执行 SQL 后还需要到 **Integrations → Data API → Settings → Exposed tables** 勾选 `public.shike_sync_state`（看到 `1 of 1 tables exposed`），并在 **Authentication → Sign In / Providers → Email** 关闭 Confirm email（注册后即登录）。发布包内置了项目 URL 与 anon key；自己从源码构建时，请换成你的 Supabase 项目配置（`web/js/data.js` 顶部 `CLOUD_CONFIG`）。测试环境可用 `localStorage['shike.cloud.config.v1']` 覆盖（仅调试用）。
 
+### 应用内检查更新（v1.2.0 新增）
+
+「我的」页底部新增 **关于与更新** 卡片，显示当前版本和「检查更新」按钮：
+
+1. 点击「检查更新」，读取 GitHub Releases 的最新发布（`/repos/CHIANG14/Shike/releases/latest`），比较 `tag_name` 与当前版本。
+2. 已是最新版本 → 顶部提示，卡片显示“上次检查：刚刚 · 已是最新版本”。
+3. 有新版本 → 打开更新面板，显示新版本号、安装包大小、Release 更新说明与 SHA-256 校验说明。
+4. 点「下载并安装」：原生层从 GitHub Release 的 APK 资产下载到应用私有缓存目录（仅允许 GitHub 更新域名与本地调试主机，跟随有限次数的 HTTPS 重定向），完整计算 SHA-256 并与 Release API 的 `digest` 对比；校验失败会删除文件并提示重试。
+5. 校验通过后调用系统安装器（`ACTION_VIEW` + `application/vnd.android.package-archive`，通过应用私有 FileProvider 授权读取）。首次安装更新时 Android 会要求允许「食刻」安装未知应用：App 会跳到该设置页，打开开关返回后点「授权后安装」即可，无需重新下载。
+6. 系统安装器弹出后由用户点「更新」确认；安装完成重新打开 App 即完成升级。**Android 不允许普通应用静默安装**，所以不会自动重启或后台强制覆盖。
+
+说明：
+
+- 更新只能从 `github.com/CHIANG14/Shike/releases` 下载；APK 必须与当前安装包使用同一签名证书（本项目始终用同一把 release keystore 构建），Android 才会允许覆盖安装。
+- 更新包在下发前必须带 `digest: sha256:...`；GitHub Release 自动生成该字段。缺少 SHA-256 或来源不符合预期时不会下载。
+- 浏览器预览没有原生安装权限：更新面板会改为“打开发布页”，提示到 Android 版使用。
+- 从 v1.1.0 升级到 v1.2.0 仍需手动安装一次（v1.1.0 没有检查更新入口）；从 v1.2.0 起的后续版本可使用应用内「检查更新」。
+- GitHub 未认证 API 有频率限制；请求过多时提示稍后再试或到 Releases 手动下载。
+
 ### API Key 与隐私
 
 - Android 版本用 **Android Keystore 内的 AES-256-GCM 密钥**加密 API Key 后，写入应用私有 `SharedPreferences`；只把 `••••••••` 加末 4 位的掩码返回给界面，完整 Key 永不回到 JavaScript、不进入导出备份
@@ -156,7 +176,7 @@ v1.0.1 已针对这个报错做了四层修复：
 | [06-food-list.png](docs/screenshots/06-food-list.png) | 可勾选、可逐项调整的食物清单 |
 | [07-coach.png](docs/screenshots/07-coach.png) | AI 教练对话 |
 | [08-profile.png](docs/screenshots/08-profile.png) | 身体档案、BMI/BMR/TDEE 与体重趋势 |
-| [09-profile-more.png](docs/screenshots/09-profile-more.png) | 营养目标、训练记录、AI 服务、数据与隐私 |
+| [09-profile-more.png](docs/screenshots/09-profile-more.png) | 账号与云同步、AI 服务、数据与隐私 |
 | [10-ai-settings.png](docs/screenshots/10-ai-settings.png) | AI 服务设置与预设 |
 | [11-paste-ai.png](docs/screenshots/11-paste-ai.png) | v1.1.0：粘贴 AI 识图文字与“填入示例” |
 | [12-text-import-result.png](docs/screenshots/12-text-import-result.png) | v1.1.0：文字整理后的可调整食物清单 |
@@ -165,6 +185,7 @@ v1.0.1 已针对这个报错做了四层修复：
 | [15-workout-month.png](docs/screenshots/15-workout-month.png) | v1.1.0：运动记录 · 月视图 |
 | [16-cloud-account.png](docs/screenshots/16-cloud-account.png) | v1.1.0：账号与云同步卡片（已登录） |
 | [17-cloud-login.png](docs/screenshots/17-cloud-login.png) | v1.1.0：登录 / 注册账号面板 |
+| [18-update-available.png](docs/screenshots/18-update-available.png) | v1.2.0：应用内更新提示（使用模拟更新源预览） |
 
 视觉上采用暖纸色底、森林绿主色、青柠黄绿强调色和番茄橙点缀；中文无衬线正文搭配紧凑的数字字体；圆角卡片、细线图标、极少但克制的动效。所有图标、插画与界面代码均为项目内资源，不依赖在线字体或 CDN。
 
@@ -229,7 +250,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build-android.ps1 `
 4. 用 D8 生成 `classes.dex`
 5. **显式用正斜杠**把 assets 写入 APK（Windows 版 aapt2 的 `-A` 会把反斜杠写进 zip 条目，导致 AssetManager 找不到文件；脚本已绕开此坑）
 6. `zipalign`、`apksigner` 签名并用 v2/v3 验证
-7. 输出 `dist/shike-1.1.0.apk` 与 SHA-256
+7. 输出 `dist/shike-1.2.0.apk` 与 SHA-256
 
 ### 签名密钥说明
 
@@ -294,6 +315,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build-android.ps1 `
 - Android 13（API 33）模拟器 WebView：通过页面内的真实 `fetch` 完成注册 + 云同步，Supabase REST 查到 15 分钟运动记录（revision 1）；验证时用临时调试包，随后移除 WebView 调试开关并重签最终包
 - 验证后已在 SQL Editor 删除本次生成的测试账号（`auth.users` 级联删除同步行）；未使用真实用户数据。邮箱确认链接流程因关闭 Confirm email 未单独实测
 
+**v1.2.0 · 应用内检查更新（浏览器 mock Releases + Android 13 模拟器）**
+
+- 浏览器端用 mock GitHub Releases：当前 v1.2.0 对比 mock v1.3.0 → 打开“发现新版本”面板、显示版本差 / 更新说明 / 大小，浏览器预览显示“打开发布页”而不伪装安装；切换为同版本源后提示“已是最新版本”，卡片显示上次检查状态
+- 版本比较单测：`v9.9.9 > 1.2.0`、`v1.2.0 == 1.2.0`、`1.2.0 < 1.10.0`、预发布版本号可比较
+- Android 13 模拟器（debug 测试包，通过 `adb reverse` 接入 mock Releases）：检查 v1.2.0 → 发现 v1.3.0 → 点下载 → 私有缓存生成 645,630 字节更新包 → 设备端 SHA-256 与 Release `digest` 一致 → 成功调起 `com.google.android.packageinstaller/.PackageInstallerActivity`；测试后移除 WebView 调试开关并重新构建最终包
+- 未自动化安装器内的最终“更新”点击与系统设置授权页；测试用 APK 与已装包同签名，最终安装包已单独验证签名、资源一致与调试开关已移除
+
 **Android 实机形态（Android 13 / API 33 Google APIs x86_64 模拟器，WHPX）**
 
 - APK 安装、启动、离线资产渲染；Android WebView 中界面与浏览器一致
@@ -304,8 +332,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build-android.ps1 `
 
 **验证边界**
 
-- 没有使用真实服务商的付费 AI API Key；真实的 DeepSeek、OpenAI、硅基流动、百炼、OpenRouter 账号需要你自行填入验证。模拟服务覆盖了标准 OpenAI 兼容请求/响应、401、非食物及 DeepSeek JSON/思考模式的各类边界形态；v1.1.0 在浏览器端、Node 单测与 Android 13 模拟器 WebView 内完成验证（含真实 Supabase 注册 + 同步），未重跑 v1.0.0 的全部原生端到端流程；最终 APK 已用同一脚本重新构建、确认已移除 WebView 调试开关并验证 v2/v3 签名与资源一致
-- v1.1.0 的账号与云同步同时通过了本地 Supabase Auth/PostgREST 模拟服务与真实 Supabase 项目实测（注册、登录、双设备合并、墓碑删除、跨账号 RLS 拦截）；Confirm email 已关闭，未验证邮箱确认链接流程。云同步照片与 API Key 不在同步范围，账号注销 / 改密 / 找回密码暂未提供 App 内页面；Android 端网络白名单放行 `*.supabase.co` 与本地调试主机，其它网页层外联仍被拦截
+- 没有使用真实服务商的付费 AI API Key；真实的 DeepSeek、OpenAI、硅基流动、百炼、OpenRouter 账号需要你自行填入验证。模拟服务覆盖了标准 OpenAI 兼容请求/响应、401、非食物及 DeepSeek JSON/思考模式的各类边界形态；v1.2.0 在浏览器端、Node 单测与 Android 13 模拟器 WebView 内完成验证（应用内更新使用本地 mock Releases / APK；v1.1.0 曾用真实 Supabase 注册 + 同步），未重跑 v1.0.0 的全部原生端到端流程；最终 APK 已重新构建、确认已移除 WebView 调试开关并验证 v2/v3 签名与资源一致
+- v1.1.0 的账号与云同步同时通过了本地 Supabase Auth/PostgREST 模拟服务与真实 Supabase 项目实测（注册、登录、双设备合并、墓碑删除、跨账号 RLS 拦截）；Confirm email 已关闭，未验证邮箱确认链接流程。云同步照片与 API Key 不在同步范围，账号注销 / 改密 / 找回密码暂未提供 App 内页面；Android 端网络白名单放行 `*.supabase.co`、`api.github.com` 与本地调试主机，其它网页层外联仍被拦截
+- v1.2.0 的应用内更新已验证真实的系统安装器调起与 SHA-256 校验（mock Releases）；尚未在真实 GitHub Release 上完成“已装旧版本 → 应用内下载 → 覆盖升级”的一次实测，也未测试不同手机厂商的安装器权限页差异；首次从 v1.1.0 升级需手动安装 v1.2.0
 - 系统相册路径已实测；**相机拍照**路径走的是 Android 标准 `ACTION_IMAGE_CAPTURE` + 自定义 FileProvider URI 授权，但制作时的无界面模拟器虚拟相机应用自身崩溃/卡顿，未能完成相机拍照取回整条链路。请在带可用相机的真机上复测拍照；若相机应用不可用，代码会尝试回退到系统文件选择器
 - 模拟器为软件渲染，首次冷启动 WebView 可能比真机慢；冷启动后界面正常
 - 营养与热量均为估算，BMI/BMR/TDEE/MET 消耗为公式参考，不构成医疗诊断或个体化处方
@@ -315,11 +344,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build-android.ps1 `
 ```text
 shike/
 ├─ dist/
-│  └─ shike-1.1.0.apk            可直接安装的签名 APK
+│  └─ shike-1.2.0.apk            可直接安装的签名 APK
 ├─ docs/
 │  ├─ overview.png               产品总览
 │  ├─ 设计说明.md
-│  └─ screenshots/               17 张界面截图
+│  └─ screenshots/               18 张界面截图
 ├─ supabase/
 │  ├─ schema.sql                 云同步表、RLS 策略与 updated_at 触发器
 │  └─ README.md                  项目创建、配置与同步协议说明
@@ -348,6 +377,7 @@ shike/
 
 - 默认仍是本地优先应用：不登录时没有账号、数据只在本机，卸载会删除本地记录（请先导出备份）；登录后业务数据会保存到 Supabase 云端账号，可通过邮箱 + 密码在多设备间合并
 - 云同步不包含餐食照片与 AI API Key；同步为“自动触发 + 60 秒软轮询 + 回到前台/恢复网络触发”，不是实时推送；冲突按更新时间较新者胜出（极端同时编辑同一记录可能保留其中一方）；暂未提供 App 内改密、找回密码、注销账号页面
+- 应用内更新需要用户确认系统安装器，不能静默安装；首次更新需允许安装未知应用；依赖 GitHub Releases 最新发布与 SHA-256 digest；从 v1.1.0 及更早版本升级到 v1.2.0 仍需手动安装一次
 - 备份不含餐食照片；照片只存在本机 IndexedDB
 - 识餐、教练共用一个 OpenAI 兼容服务与同一把 Key；暂不支持为两者分别选不同服务商
 - 粘贴文字方式得到的是 AI 根据原文整理的估算清单；原文未逐项给出的营养值由 AI 按常见食材补齐，可能与原文合计存在少量差异；该方式不会生成餐食照片

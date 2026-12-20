@@ -873,6 +873,24 @@ textarea.input { resize: none; min-height: 66px; height: auto; line-height: 1.55
 .home-workout-note { display: flex; align-items: flex-start; justify-content: center; gap: 4px; margin: 9px 3px 0; font-size: 9px; line-height: 1.55; color: #92978C; text-align: center; }
 .home-workout-note .icon { margin-top: 1px; }
 
+/* ============ About & in-app update ============ */
+.about-row { display: flex; align-items: center; gap: 10px; margin-bottom: 11px; }
+.about-icon { width: 40px; height: 40px; border-radius: 14px; background: var(--surface-2); color: var(--green); display: grid; place-items: center; flex: none; }
+.about-row strong { display: block; font-size: 13px; font-weight: 750; }
+.about-row small { display: block; margin-top: 2px; font-size: 9.5px; color: var(--muted); }
+.about-update-msg { display: flex; align-items: flex-start; gap: 5px; margin-top: 8px; font-size: 10px; line-height: 1.55; color: var(--muted); }
+.about-update-msg.error { color: #A34A38; }
+.about-update-msg .icon { flex: none; margin-top: 1px; }
+.update-panel { display: flex; align-items: center; gap: 11px; margin-bottom: 13px; padding: 12px 13px; border: 1px solid var(--line-faint); border-radius: 18px; background: linear-gradient(135deg, #F9F2E3, #EDF1DC); }
+.update-icon { width: 44px; height: 44px; flex: none; display: grid; place-items: center; border-radius: 15px; background: var(--green); color: var(--lime); transform: rotate(-3deg); }
+.update-panel .kicker { font-size: 8.7px; color: #75856B; letter-spacing: .08em; }
+.update-panel strong { display: block; margin: 2px 0; font-family: var(--num-font); font-size: 22px; line-height: 1.25; font-weight: 800; }
+.update-panel small { display: block; font-size: 9.5px; line-height: 1.5; color: var(--muted); }
+.update-notes-wrap { margin-bottom: 12px; }
+.update-notes { max-height: 230px; overflow: auto; white-space: pre-wrap; word-break: break-word; margin-top: 6px; padding: 10px 12px; border: 1px solid var(--line-faint); border-radius: 14px; background: #FBF8F1; font-size: 11.5px; line-height: 1.75; color: var(--ink-soft); }
+.update-footnote { margin: 9px 2px 0; font-size: 9.5px; line-height: 1.6; color: var(--muted); }
+.update-link-btn { display: flex; align-items: center; justify-content: center; text-decoration: none; }
+
 /* ============ Account & cloud sync ============ */
 .cloud-user { display: flex; align-items: center; gap: 9px; margin-bottom: 11px; }
 .cloud-avatar { width: 41px; height: 41px; border-radius: 14px; background: var(--green); color: var(--lime); display: grid; place-items: center; flex: none; }

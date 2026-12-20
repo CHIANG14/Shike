@@ -32,6 +32,7 @@
     dialog: null,
     pasteDraft: '', pasteSession: null, pasteMealType: null,
     authMode: 'login', authDraftEmail: '', authBusy: false,
+    update: { checking: false, downloading: false, error: '', lastChecked: 0, latestVersion: '', hasUpdate: false, info: null, downloaded: null },
     scan: {
       mode: 'idle', mealType: autoMealType(), note: '', preview: null, imageUrl: null,
       photoIsSample: false, isExample: false, origin: 'photo', sourceText: '', result: null, error: null, reqToken: 0, loadingStage: 0
@@ -390,6 +391,147 @@
     if (cloud.auth) await authLogoutToken(cloud.auth.access_token);
     clearAuthSession(); cloud.error = ''; cloud.lastSyncAt = 0; cloud.busy = false; saveCloudMeta();
     render(); toast('已退出登录，本机记录仍保留');
+  }
+
+  // ---------- In-app update (GitHub Releases) ----------
+  function updateApiUrl() {
+    try { const raw = localStorage.getItem('shike.update.api.v1'); if (raw) return String(raw); } catch (e) {}
+    return SH.UPDATE_CONFIG.api;
+  }
+  function updateSizeLabel(bytes) {
+    const n = Number(bytes) || 0;
+    if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + ' MB';
+    if (n > 0) return Math.max(1, Math.round(n / 1024)) + ' KB';
+    return '';
+  }
+  function normalizeReleaseInfo(data) {
+    if (!data || !data.tag_name) throw SH.appError('更新服务返回的数据不完整。', 'UPDATE_BAD_DATA');
+    const version = String(data.tag_name).trim().replace(/^v/i, '');
+    if (!/^\d+(?:\.\d+){1,3}(?:[-+][0-9A-Za-z.-]+)?$/.test(version)) throw SH.appError('更新服务的版本号格式无法识别。', 'UPDATE_BAD_DATA');
+    const assets = Array.isArray(data.assets) ? data.assets : [];
+    const apk = assets.find((a) => a && /\.apk$/i.test(String(a.name || '')));
+    if (!apk) throw SH.appError('这个发布里没有找到 APK 安装包。', 'UPDATE_NO_APK');
+    const apkUrl = String(apk.browser_download_url || '');
+    const localDev = /^http:\/\/(?:127\.0\.0\.1|localhost|10\.0\.2\.2)(?::\d+)?\//.test(apkUrl);
+    if (!localDev && !/^https:\/\/github\.com\/CHIANG14\/Shike\/releases\/download\//.test(apkUrl)) {
+      throw SH.appError('更新包地址不属于食刻的 GitHub Releases，已停止检查。', 'UPDATE_BAD_URL');
+    }
+    const sha256 = String(apk.digest || '').replace(/^sha256:/i, '').trim().toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(sha256)) {
+      throw SH.appError('这个发布缺少 SHA-256 校验值，无法在应用内安全更新，请到 GitHub Releases 手动下载。', 'UPDATE_NO_SHA');
+    }
+    const htmlUrl = /^https:\/\/github\.com\/CHIANG14\/Shike\/releases\/tag\//.test(String(data.html_url || '')) ? String(data.html_url) : SH.UPDATE_CONFIG.page;
+    return {
+      version, tagName: 'v' + version, name: String(data.name || ('食刻 v' + version)),
+      notes: String(data.body || '').trim().slice(0, 6000), apkUrl, assetName: String(apk.name || 'shike.apk'),
+      sha256, size: Number(apk.size) || 0, htmlUrl, publishedAt: String(data.published_at || '')
+    };
+  }
+  function aboutCardHTML() {
+    const u = ui.update;
+    let line = '';
+    if (u.error) line = '<p class="about-update-msg error">' + ic('alert', 13) + ' ' + SH.esc(u.error) + '</p>';
+    else if (u.lastChecked && !u.checking) line = '<p class="about-update-msg">' + ic('check', 13) + ' 上次检查：' + syncTimeLabel(u.lastChecked) + ' · ' + (u.hasUpdate ? '发现新版本 v' + SH.esc(u.latestVersion) : '已是最新版本') + '</p>';
+    return '<section class="info-card about-card"><div class="card-head"><div><p class="kicker">ABOUT SHIKE</p><h3>关于与更新</h3></div><span class="local-badge">v' + SH.esc(SH.APP_VERSION) + '</span></div>' +
+      '<div class="about-row"><span class="about-icon">' + ic('sprout', 21) + '</span><div><strong>食刻 Shike</strong><small>当前版本 ' + SH.esc(SH.APP_VERSION) + ' · Android 8.0+</small></div></div>' +
+      '<button type="button" class="btn-secondary btn-block" data-action="check-update"' + (u.checking ? ' disabled' : '') + '>' + (u.checking ? '<span class="spinner small"></span> 正在检查更新…' : ic('refresh', 16) + ' 检查更新') + '</button>' + line +
+      '<p class="card-note">从 GitHub Releases 检查新版本。下载后会校验 SHA-256，并交给系统安装器；需要你确认安装，不能静默更新。</p></section>';
+  }
+  async function checkForUpdate() {
+    if (ui.update.checking) return;
+    ui.update.checking = true; ui.update.error = '';
+    if (ui.tab === 'profile' && !ui.sheet) render();
+    try {
+      let res;
+      try { res = await fetch(updateApiUrl(), { headers: { Accept: 'application/vnd.github+json' }, cache: 'no-store' }); }
+      catch (e) { throw SH.appError('无法连接更新服务，请检查网络后重试。', 'UPDATE_NETWORK'); }
+      if (res.status === 403 || res.status === 429) throw SH.appError('GitHub 检查更新请求过于频繁，请稍后再试，或到 Releases 页面手动下载。', 'UPDATE_RATE');
+      if (!res.ok) throw SH.appError('检查更新失败（HTTP ' + res.status + '），请稍后再试。', 'UPDATE_HTTP');
+      let data;
+      try { data = await res.json(); } catch (e) { throw SH.appError('更新服务返回了无法识别的数据。', 'UPDATE_BAD_DATA'); }
+      const info = normalizeReleaseInfo(data);
+      ui.update.lastChecked = Date.now(); ui.update.latestVersion = info.version; ui.update.error = '';
+      if (SH.compareVersions(info.version, SH.APP_VERSION) <= 0) {
+        ui.update.hasUpdate = false; ui.update.checking = false;
+        if (ui.tab === 'profile' && !ui.sheet) render();
+        toast('当前已是最新版本 v' + SH.APP_VERSION);
+        return;
+      }
+      ui.update.hasUpdate = true; ui.update.info = info; ui.update.downloaded = null; ui.update.checking = false;
+      if (ui.tab === 'profile' && !ui.sheet) render();
+      openUpdateSheet(info);
+    } catch (e) {
+      ui.update.checking = false; ui.update.hasUpdate = false;
+      ui.update.error = (e && e.message) || '检查更新失败，请稍后再试。';
+      if (ui.tab === 'profile' && !ui.sheet) render();
+      toast(ui.update.error, 'error');
+    }
+  }
+  function setUpdateStatus(kind, message) {
+    const el = $('#updateStatus'); if (!el) return;
+    el.className = 'connection-status ' + (kind || '');
+    el.innerHTML = '';
+    if (kind === 'loading') { const sp = document.createElement('span'); sp.className = 'spinner small'; el.appendChild(sp); }
+    else { const wrap = document.createElement('span'); wrap.className = 'status-icon'; wrap.innerHTML = ic(kind === 'success' ? 'check' : 'alert', 16); el.appendChild(wrap); }
+    const text = document.createElement('span'); text.textContent = message; el.appendChild(text);
+  }
+  function openUpdateSheet(info) {
+    const native = Nutri.isNative();
+    const size = updateSizeLabel(info.size);
+    const notes = (info.notes || '').trim() || '本次更新包含体验改进与问题修复。';
+    const html = [
+      '<div class="sheet-handle"></div><div class="sheet-head"><div><h2 id="sheetTitle">发现新版本</h2><p class="sheet-sub">v' + SH.esc(SH.APP_VERSION) + ' → v' + SH.esc(info.version) + '</p></div><button type="button" class="icon-btn" data-action="close-sheet" aria-label="关闭">' + ic('x', 18) + '</button></div>',
+      '<div class="update-panel"><span class="update-icon">' + ic('sparkles', 22) + '</span><div><span class="kicker">UPDATE AVAILABLE</span><strong>v' + SH.esc(info.version) + '</strong><small>' + (info.assetName ? SH.esc(info.assetName) + ' · ' : '') + SH.esc(size) + '</small></div></div>',
+      '<div class="update-notes-wrap"><span class="field-label">更新内容</span><div class="update-notes">' + SH.esc(notes) + '</div></div>',
+      '<p class="field-hint">' + ic('shield', 13) + ' 更新包来自 GitHub Releases；下载后会校验 SHA-256，再交给系统安装器，需要你确认安装。</p>',
+      '<div id="updateStatus" class="connection-status" role="status" aria-live="polite"></div>',
+      native
+        ? '<div class="sheet-actions"><button type="button" class="btn-secondary" data-action="close-sheet">稍后</button><button type="button" class="btn-primary" id="updateDownloadBtn" data-action="download-update">' + ic('download', 17) + ' 下载并安装</button></div><p class="update-footnote">首次更新时系统可能要求允许「食刻」安装未知应用；授权后回到本页点「授权后安装」。</p>'
+        : '<div class="sheet-actions"><button type="button" class="btn-secondary" data-action="close-sheet">稍后</button><a class="btn-primary update-link-btn" href="' + SH.esc(info.htmlUrl) + '" target="_blank" rel="noopener">打开发布页</a></div><p class="update-footnote">当前是浏览器预览，不能直接安装 APK；Android 版可一键下载并安装。</p>'
+    ].join('');
+    openSheet('update', html);
+  }
+  async function handleUpdateInstall() {
+    const info = ui.update.info;
+    if (!info || ui.update.downloading) return;
+    if (!Nutri.isNative()) { window.open(info.htmlUrl, '_blank', 'noopener'); return; }
+    const sheetActive = () => !!(ui.sheet && ui.sheet.key === 'update');
+    const btn = () => $('#updateDownloadBtn');
+    const fail = (msg) => {
+      ui.update.downloading = false;
+      const b = btn(); if (b) { b.disabled = false; b.innerHTML = ic('download', 17) + ' 下载并安装'; }
+      if (sheetActive()) setUpdateStatus('error', msg); else toast(msg, 'error');
+    };
+    ui.update.downloading = true;
+    try {
+      let downloaded = ui.update.downloaded;
+      if (!downloaded || downloaded.version !== info.version) {
+        const b = btn(); if (b) { b.disabled = true; b.innerHTML = '<span class="spinner small dark"></span> 正在下载…'; }
+        if (sheetActive()) setUpdateStatus('loading', '正在下载更新包…');
+        const res = await Nutri.downloadUpdate(info.apkUrl, info.sha256, info.version);
+        if (!res || !res.ok) { fail((res && res.error) || '下载更新失败，请重试。'); return; }
+        downloaded = { fileName: res.fileName, version: info.version, sha256: res.sha256 || info.sha256, bytes: Number(res.bytes) || info.size };
+        ui.update.downloaded = downloaded;
+        if (sheetActive()) setUpdateStatus('success', '下载完成，SHA-256 校验通过。正在打开系统安装器…');
+      }
+      if (!sheetActive()) { ui.update.downloading = false; toast('更新包已下载完成；请重新点「检查更新」后安装。', 'info'); return; }
+      const b2 = btn(); if (b2) { b2.disabled = true; b2.innerHTML = '<span class="spinner small dark"></span> 正在打开安装器…'; }
+      const inst = await Nutri.installUpdate(downloaded.fileName);
+      ui.update.downloading = false;
+      if (!sheetActive()) return;
+      if (inst && inst.ok) {
+        if (b2) { b2.disabled = false; b2.innerHTML = ic('refresh', 17) + ' 重新安装'; }
+        setUpdateStatus('success', '已打开系统安装器，请点「更新」完成安装；安装完成后重新打开食刻。');
+      } else if (inst && inst.code === 'INSTALL_PERMISSION') {
+        if (b2) { b2.disabled = false; b2.innerHTML = ic('settings', 17) + ' 授权后安装'; }
+        setUpdateStatus('error', inst.error || '请允许食刻安装未知应用。');
+      } else {
+        if (b2) { b2.disabled = false; b2.innerHTML = ic('refresh', 17) + ' 重新安装'; }
+        setUpdateStatus('error', (inst && inst.error) || '无法打开系统安装器，请重试。');
+      }
+    } catch (e) {
+      fail((e && e.message) || '更新失败，请重试。');
+    }
   }
   function autoMealType() {
     const h = new Date().getHours();
@@ -1166,6 +1308,7 @@
       '<div class="data-actions"><button type="button" data-action="export-data">' + ic('download', 19) + '<span><strong>导出备份</strong><small>保存为 JSON 文件</small></span></button><button type="button" data-action="trigger-import">' + ic('upload', 18) + '<span><strong>导入备份</strong><small>恢复本地记录</small></span></button></div>',
       '<p class="card-note">备份包含饮食、训练、体重与教练对话，不包含餐食照片和 API Key。导入备份会覆盖当前记录。</p>',
       '<button type="button" class="danger-link" data-action="clear-all">' + ic('trash', 16) + (cloud.auth ? ' 清空本机与云端记录' : ' 清空所有本地记录') + '</button></section>',
+      aboutCardHTML(),
       '<p class="footnote">食刻 ' + SH.APP_VERSION + ' · 好好吃饭，刚刚好。<br>营养与运动数据为 AI 估算或手动填写，仅供日常参考，不替代医生、注册营养师或教练的专业意见。</p>',
       '</div>'
     ].join('');
@@ -2172,6 +2315,8 @@
         return;
       }
       case 'cloud-logout': await handleCloudLogout(); return;
+      case 'check-update': await checkForUpdate(); return;
+      case 'download-update': await handleUpdateInstall(); return;
       case 'open-settings': openSettingsSheet(); return;
       case 'close-sheet': closeSheet(); return;
       case 'choose-photo': openPhotoPicker(); return;
