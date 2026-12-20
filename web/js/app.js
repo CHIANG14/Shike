@@ -12,13 +12,6 @@
     '正在估算热量和三大营养素…',
     '内容稍多，正在整理最终结果…'
   ];
-  const SUGGESTIONS = [
-    { icon: 'dumbbell', tone: '#DDEBCB', color: '#44642D', title: '安排今天的训练', text: '结合我的目标和今天的运动情况，帮我安排今天的训练。' },
-    { icon: 'bowl', tone: '#FBE4D5', color: '#884527', title: '晚餐怎么吃更饱腹？', text: '结合我今天的饮食记录和目标，晚餐怎么吃更饱腹又不超热量？' },
-    { icon: 'target', tone: '#FAEFCC', color: '#775A18', title: '蛋白质怎么吃够？', text: '以我现在的体重和目标，每天蛋白质大概需要多少？平时怎么吃更容易吃够？' },
-    { icon: 'yoga', tone: '#EEE7F4', color: '#6B4F78', title: '运动后怎么恢复？', text: '运动后肌肉有点紧，怎么拉伸、补充营养和安排休息更合适？' }
-  ];
-
   const ui = {
     tab: 'today',
     selectedDate: SH.todayKey(),
@@ -27,6 +20,8 @@
     workoutView: { range: 'week', anchor: SH.todayKey() },
     chatDraft: '',
     chatSending: false,
+    chatView: 'hub', chatThreadId: null, chatSendingThread: null, chatSuggestions: {}, chatFollowupLoading: {},
+    expandedMeals: {},
     sheet: null,
     settings: null,
     dialog: null,
@@ -57,7 +52,7 @@
     const t = sync.tombstones;
     const now = Date.now();
     const keyOf = (col, rec) => col === 'weights' ? rec.date : rec.id;
-    ['meals', 'workouts', 'weights', 'chat'].forEach((col) => {
+    ['meals', 'workouts', 'weights', 'chat', 'chatSessions', 'chatEntries'].forEach((col) => {
       const prevMap = new Map((prev[col] || []).map((r) => [keyOf(col, r), r]));
       const curMap = new Map((state[col] || []).map((r) => [keyOf(col, r), r]));
       prevMap.forEach((_, key) => { if (key && !curMap.has(key)) t[col][key] = Math.max(t[col][key] || 0, now); });
@@ -261,7 +256,7 @@
       saveCloudMeta();
       if (wasDemo || opts.replaceLocal) {
         ui.dataEpoch = (ui.dataEpoch || 0) + 1;
-        clearScanState(); ui.chatDraft = ''; ui.chatSending = false;
+        clearScanState(); resetChatUi(); ui.expandedMeals = {};
         ui.selectedDate = SH.todayKey(); ui.weekAnchor = SH.todayKey(); ui.workoutView = { range: 'week', anchor: SH.todayKey() };
       }
       if (!opts.silent || wasDemo || opts.replaceLocal) render();
@@ -664,7 +659,7 @@
   function afterRender() {
     if (state.onboarded && ui.tab === 'chat') {
       autoGrow($('#chatInput'));
-      requestAnimationFrame(scrollChatBottom);
+      if (ui.chatView === 'thread') requestAnimationFrame(scrollChatBottom);
     }
     if (state.onboarded && ui.tab === 'scan' && ui.scan.mode === 'loading') updateScanLoadingUI();
   }
@@ -675,10 +670,10 @@
       ui.selectedDate = SH.todayKey(); ui.weekAnchor = SH.todayKey();
       if (tab === 'today') { ui.workoutView.anchor = SH.todayKey(); ui.showAllWorkouts = false; }
     }
+    if (tab === 'chat') ui.chatView = 'hub';
     ui.tab = tab;
     window.scrollTo(0, 0);
     render();
-    if (tab === 'chat') requestAnimationFrame(scrollChatBottom);
   }
 
   // ---------- Shared components ----------
@@ -809,11 +804,11 @@
       '<button type="button" class="quick-tile quick-primary" data-action="quick-scan"><span class="quick-icon">' + ic('camera', 21) + '</span><span><strong>AI 识餐</strong><small>拍一张，拆解这一餐</small></span><span class="quick-arrow">' + ic('arrowUpRight', 17) + '</span></button>',
       '<button type="button" class="quick-tile quick-workout" data-action="quick-workout"><span class="quick-icon">' + ic('dumbbell', 21) + '</span><span><strong>记运动</strong><small>今天已消耗 ' + SH.fmtInt(burn) + ' kcal</small></span></button>',
       '</div>',
-      homeWorkoutSectionHTML(),
       '<section class="section meals-section"><div class="section-head"><div><p class="kicker">TODAY\'S PLATE</p><h2>今日餐盘</h2></div>',
       '<button type="button" class="link-arrow" data-action="go-diary">全部记录 ' + ic('arrowRight', 15) + '</button></div>',
       (meals.length ? '<div class="meal-list">' + meals.map(mealCardHTML).join('') + '</div>' : emptyTodayHTML()),
       '</section>',
+      homeWorkoutSectionHTML(),
       '<p class="home-footnote">' + ic('leaf', 13) + ' 每一口都算数，但不必每一口都完美。</p>',
       '</div>'
     ].join('');
@@ -842,13 +837,17 @@
   }
   function diaryMealHTML(m) {
     const type = SH.MEAL_TYPES[m.type] || SH.MEAL_TYPES.snack; const t = SH.mealTotals(m);
+    const expanded = !!ui.expandedMeals[m.id];
+    const shownItems = expanded ? m.items : m.items.slice(0, 3);
+    const hiddenCount = Math.max(0, m.items.length - 3);
     return '<section class="diary-meal"><div class="dm-head"><div class="dm-title"><span class="type-badge" style="--badge-soft:' + type.soft + ';--badge-ink:#405144">' + type.label + '</span>' +
       '<h3>' + SH.esc(m.title) + '</h3><span class="dm-time">' + SH.esc(m.time) + '</span></div><div class="dm-side"><span class="dm-kcal">' + SH.fmtKcal(t.calories) + ' kcal</span>' +
       '<button type="button" class="mini-round" data-action="add-food-to-meal" data-id="' + SH.esc(m.id) + '" aria-label="给这一餐添加食物">' + ic('plus', 17) + '</button></div></div>' +
-      '<div class="dm-card">' + m.items.map((it) => '<button type="button" class="dm-item" data-action="edit-meal-item" data-meal="' + SH.esc(m.id) + '" data-item="' + SH.esc(it.id) + '" aria-label="调整 ' + SH.esc(it.name) + '">' +
+      '<div class="dm-card">' + shownItems.map((it) => '<button type="button" class="dm-item" data-action="edit-meal-item" data-meal="' + SH.esc(m.id) + '" data-item="' + SH.esc(it.id) + '" aria-label="调整 ' + SH.esc(it.name) + '">' +
         '<span class="dm-bullet"></span><span class="dm-item-main"><span class="dm-item-line"><strong>' + SH.esc(it.name) + '</strong><span class="dm-item-kcal">' + SH.fmtKcalRange(it.caloriesMin, it.caloriesMax) + '</span></span>' +
         '<span class="dm-item-sub">' + (it.portionNote ? SH.esc(it.portionNote) + ' · ' : '') + (it.grams > 0 ? SH.fmtGramsRange(it.gramsMin, it.gramsMax) : '未估重') + ' · 蛋白 ' + SH.fmtSmart(it.protein) + 'g · 碳水 ' + SH.fmtSmart(it.carbs) + 'g · 脂肪 ' + SH.fmtSmart(it.fat) + 'g</span></span>' +
         '<span class="dm-edit">' + ic('edit', 14) + '</span></button>').join('') + '</div>' +
+      (hiddenCount > 0 ? '<button type="button" class="more-link dm-more" data-action="toggle-meal-items" data-id="' + SH.esc(m.id) + '" aria-expanded="' + (expanded ? 'true' : 'false') + '">' + (expanded ? '收起食物' : '显示更多（还有 ' + hiddenCount + ' 种）') + ' ' + ic(expanded ? 'chevronUp' : 'chevronDown', 14) + '</button>' : '') +
       '<div class="dm-foot"><span>' + m.items.length + ' 种食物' + (m.source === 'ai' ? ' · AI 估算' : m.source === 'sample' ? ' · 示例' : '') + '</span><button type="button" data-action="open-meal-detail" data-id="' + SH.esc(m.id) + '">营养详情 ' + ic('chevronRight', 13) + '</button></div></section>';
   }
   function emptyDiaryHTML() {
@@ -1063,9 +1062,17 @@
   function renderMarkdown(text) {
     const lines = String(text || '').replace(/\r\n/g, '\n').split('\n');
     let html = '', list = null;
+    let code = null, codeLang = '';
     const closeList = () => { if (list) { html += '</' + list + '>'; list = null; } };
     for (const raw of lines) {
       const line = raw.replace(/\s+$/, '');
+      const fence = line.match(/^\s*```\s*([0-9A-Za-z_+-]*)\s*$/);
+      if (fence) {
+        if (code === null) { closeList(); code = []; codeLang = fence[1] || ''; }
+        else { html += '<pre><code' + (codeLang ? ' class="lang-' + SH.esc(codeLang) + '"' : '') + '>' + SH.esc(code.join('\n')) + '</code></pre>'; code = null; codeLang = ''; }
+        continue;
+      }
+      if (code !== null) { code.push(raw); continue; }
       if (!line.trim()) { closeList(); continue; }
       let m;
       if ((m = line.match(/^\s*[-*•]\s+(.+)$/))) { if (list !== 'ul') { closeList(); html += '<ul>'; list = 'ul'; } html += '<li>' + inlineMd(m[1]) + '</li>'; continue; }
@@ -1076,6 +1083,7 @@
       html += '<p>' + inlineMd(line) + '</p>';
     }
     closeList();
+    if (code !== null) html += '<pre><code' + (codeLang ? ' class="lang-' + SH.esc(codeLang) + '"' : '') + '>' + SH.esc(code.join('\n')) + '</code></pre>';
     return html || '<p></p>';
   }
   function autoGrow(el) {
@@ -1092,16 +1100,107 @@
     if (!input || !btn) return;
     btn.disabled = ui.chatSending || !input.value.trim();
   }
-  function chatEmptyHTML() {
+  const CHAT_ENTRY_PALETTES = [
+    { tone: '#FBE4D5', ink: '#884527' }, { tone: '#DDEBCB', ink: '#44642D' },
+    { tone: '#FAEFCC', ink: '#775A18' }, { tone: '#E7EEF7', ink: '#365A83' },
+    { tone: '#EEE7F4', ink: '#6B4F78' }
+  ];
+  function resetChatUi() {
+    ui.chatView = 'hub'; ui.chatThreadId = null; ui.chatSendingThread = null;
+    ui.chatDraft = ''; ui.chatSending = false; ui.chatSuggestions = {}; ui.chatFollowupLoading = {};
+  }
+  function chatEntryPalette(i) { return CHAT_ENTRY_PALETTES[Number(i) % CHAT_ENTRY_PALETTES.length] || CHAT_ENTRY_PALETTES[0]; }
+  function getChatThread(id) { return (state.chatSessions || []).find((t) => t.id === id) || null; }
+  function chatThreadMessages(id) {
+    return (state.chat || []).filter((m) => m.sessionId === id).slice().sort((a, b) => (a.ts || 0) - (b.ts || 0));
+  }
+  function sortedChatThreads() {
+    return (state.chatSessions || []).slice().sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  }
+  function chatEntryById(id) { return (state.chatEntries || []).find((e) => e.id === id) || null; }
+  function chatEntryIndex(id) { return (state.chatEntries || []).findIndex((e) => e.id === id); }
+  function threadTitleFromMessage(text) {
+    const s = String(text || '').replace(/\s+/g, ' ').trim();
+    return s ? s.slice(0, 18) : '新对话';
+  }
+  function chatEntryCardHTML(e, i) {
+    const pal = chatEntryPalette(i);
+    return '<button type="button" class="chat-entry-card" data-action="start-chat-entry" data-id="' + SH.esc(e.id) + '" style="--entry-tone:' + pal.tone + ';--entry-ink:' + pal.ink + '">' +
+      '<span class="chat-entry-icon">' + ic(e.icon, 19) + '</span><span class="chat-entry-copy"><strong>' + SH.esc(e.title) + '</strong><small>' + SH.esc(e.description || '开始一段新对话') + '</small></span><span class="chat-entry-arrow">' + ic('arrowUpRight', 15) + '</span></button>';
+  }
+  function threadItemHTML(t) {
+    const msgs = chatThreadMessages(t.id);
+    const last = msgs.slice().reverse().find((m) => !m.error) || msgs[msgs.length - 1] || null;
+    let preview = last ? String(last.content || '').replace(/[#*`>\-]/g, ' ').replace(/\s+/g, ' ').trim() : '还没有消息';
+    if (last && last.error) preview = '上一条回复失败，点开可重试';
+    if (preview.length > 46) preview = preview.slice(0, 46) + '…';
+    const entry = t.entryId ? chatEntryById(t.entryId) : null;
+    const pal = entry ? chatEntryPalette(chatEntryIndex(entry.id)) : chatEntryPalette(3);
+    return '<div class="thread-item"><button type="button" class="thread-main" data-action="open-chat-thread" data-id="' + SH.esc(t.id) + '">' +
+      '<span class="thread-icon" style="--tone:' + pal.tone + ';--ink:' + pal.ink + '">' + ic(entry ? entry.icon : 'coach', 18) + '</span>' +
+      '<span class="thread-copy"><strong>' + SH.esc(t.title) + '</strong><small>' + SH.esc(preview) + '</small><em>' + syncTimeLabel(t.updatedAt) + ' · ' + msgs.length + ' 条消息</em></span></button>' +
+      '<span class="thread-side"><button type="button" class="thread-mini" data-action="rename-chat-thread" data-id="' + SH.esc(t.id) + '" aria-label="重命名对话">' + ic('edit', 14) + '</button>' +
+      '<button type="button" class="thread-mini danger" data-action="delete-chat-thread" data-id="' + SH.esc(t.id) + '" aria-label="删除对话">' + ic('trash', 14) + '</button></span></div>';
+  }
+  function chatHubHTML() {
+    const entries = state.chatEntries || [];
+    const threads = sortedChatThreads();
+    const statusText = api.configured ? '已连接' : '未配置';
     return [
-      '<div class="chat-empty">',
-      '<div class="coach-portrait"><span class="coach-avatar">' + ic('sprout', 34) + '</span><i class="online-dot' + (api.configured ? ' on' : '') + '"></i></div>',
-      '<p class="kicker">YOUR DAILY COACH</p><h2>聊聊训练，<br>也聊聊怎么吃。</h2>',
-      '<p class="chat-intro">我是食刻教练。会结合你的目标、今日饮食和训练记录，给出具体、好执行的建议。</p>',
-      (state.isDemo ? '<p class="demo-inline">' + ic('sparkles', 13) + ' 当前为示例档案，回答只基于演示数据</p>' : ''),
-      (api.configured ? '' : configBannerHTML('先连接一个 AI 模型', '填写 API Key，就可以和教练聊聊训练与饮食')),
-      '<div class="suggestion-list">' + SUGGESTIONS.map((s, i) => '<button type="button" class="suggestion-card" data-action="suggest-chat" data-index="' + i + '"><span class="suggest-icon" style="--tone:' + s.tone + ';--ink:' + s.color + '">' + ic(s.icon, 19) + '</span><span class="suggest-copy"><strong>' + SH.esc(s.title) + '</strong><small>' + SH.esc(s.text) + '</small></span><span class="suggest-arrow">' + ic('arrowUpRight', 16) + '</span></button>').join('') + '</div>',
+      '<div class="chat-page chat-hub-page">',
+      '<header class="chat-header"><div><p class="kicker">AI CHAT &amp; COACH</p><h1>教练</h1></div><div class="chat-head-right"><span class="status-pill' + (api.configured ? ' on' : '') + '"><i></i>' + statusText + '</span></div></header>',
+      '<div class="chat-scroll hub-scroll" id="chatScroll">',
+      '<section class="hub-welcome"><div class="coach-portrait"><span class="coach-avatar">' + ic('sprout', 32) + '</span><i class="online-dot' + (api.configured ? ' on' : '') + '"></i></div>',
+      '<p class="kicker">CHAT WITH SHIKE</p><h2>今天，想聊点什么？</h2>',
+      '<p class="chat-intro">训练、饮食、生活，或者任何你想问的事都可以聊。选一个对话入口，或直接输入你的问题。</p>',
+      (state.isDemo ? '<p class="demo-inline">' + ic('sparkles', 13) + ' 当前为示例档案，引用记录时只基于演示数据</p>' : ''),
+      (api.configured ? '' : configBannerHTML('先连接一个 AI 模型', '填写 API Key，就可以和食刻 AI 聊天')),
+      '</section>',
+      '<section class="hub-section"><div class="hub-section-head"><div><p class="kicker">START A CHAT</p><h3>对话入口</h3></div><button type="button" class="pill-btn ghost" data-action="manage-chat-entries">' + ic('settings', 14) + ' 管理</button></div>',
+      (entries.length ? '<div class="chat-entry-grid">' + entries.map(chatEntryCardHTML).join('') + '</div>' : '<div class="hub-empty"><p>还没有对话入口。</p><button type="button" class="pill-btn" data-action="edit-chat-entry" data-id="">' + ic('plus', 14) + ' 添加一个入口</button></div>'),
+      '</section>',
+      '<section class="hub-section"><div class="hub-section-head"><div><p class="kicker">HISTORY</p><h3>历史对话</h3></div><span class="hub-count">' + threads.length + ' 段</span></div>',
+      (threads.length ? '<div class="thread-list">' + threads.map(threadItemHTML).join('') + '</div>' : '<div class="hub-empty"><p>还没有历史对话。从上面的入口开始，聊天会自动保存在这里。</p></div>'),
+      '</section>',
       (api.configured ? '<p class="chat-model-note">' + ic('sparkles', 13) + ' 当前对话模型：' + SH.esc(api.model) + '</p>' : ''),
+      '</div>',
+      chatComposerHTML(),
+      '</div>'
+    ].join('');
+  }
+  function chatSuggestionsHTML() {
+    if (ui.chatView !== 'thread' || !ui.chatThreadId) return '';
+    const loading = !!ui.chatFollowupLoading[ui.chatThreadId];
+    const data = ui.chatSuggestions[ui.chatThreadId];
+    if (loading) return '<div class="followup-box loading"><span class="spinner small"></span><span>正在预测你可能想问的问题…</span></div>';
+    if (!data || !data.items || !data.items.length) return '';
+    return '<div class="followup-box"><span class="followup-label">' + ic('sparkles', 12) + ' 猜你还想问</span><div class="followup-list">' +
+      data.items.map((q, i) => '<button type="button" class="followup-chip" data-action="ask-followup" data-index="' + i + '">' + SH.esc(q) + '</button>').join('') + '</div></div>';
+  }
+  function chatComposerHTML() {
+    const isThread = ui.chatView === 'thread';
+    return '<div class="chat-composer">' + chatSuggestionsHTML() +
+      ((!api.configured && isThread) ? '<button type="button" class="composer-config" data-action="open-settings">' + ic('key', 15) + ' 尚未配置 AI 服务，点此填写 API Key ' + ic('chevronRight', 14) + '</button>' : '') +
+      '<p class="chat-disclaimer">' + ic('shield', 12) + ' AI 回复仅供日常参考；医疗、法律等专业问题请咨询相应专业人士</p>' +
+      '<form class="composer" data-form="chat" autocomplete="off"><textarea id="chatInput" rows="1" maxlength="1000" placeholder="' + (isThread ? '继续聊，或问任何问题…' : '问任何问题，或从上面的对话入口开始…') + '" aria-label="输入消息"' + (ui.chatSending ? ' disabled' : '') + '>' + SH.esc(ui.chatDraft) + '</textarea>' +
+      '<button type="submit" class="send-btn" id="chatSend" aria-label="发送消息"' + (ui.chatSending || !ui.chatDraft.trim() ? ' disabled' : '') + '>' + ic('send', 20) + '</button></form></div>';
+  }
+  function chatThreadHTML() {
+    const thread = getChatThread(ui.chatThreadId);
+    if (!thread) return chatHubHTML();
+    const messages = chatThreadMessages(thread.id);
+    const statusText = api.configured ? '已连接' : '未配置';
+    const typing = (ui.chatSending && ui.chatSendingThread === thread.id) ? '<div class="msg-row assistant typing-row"><span class="msg-avatar">' + ic('sprout', 15) + '</span><div class="msg-bubble assistant-bubble typing-bubble"><span class="typing-dots"><i></i><i></i><i></i></span><span>正在回复…</span></div></div>' : '';
+    return [
+      '<div class="chat-page chat-thread-page">',
+      '<header class="chat-header chat-thread-header"><div class="chat-thread-title"><button type="button" class="icon-btn chat-back-btn" data-action="open-chat-hub" aria-label="返回对话列表">' + ic('arrowLeft', 18) + '</button>' +
+      '<div><p class="kicker">AI CHAT</p><h1>' + SH.esc(thread.title) + '</h1></div></div>',
+      '<div class="chat-head-right"><span class="status-pill' + (api.configured ? ' on' : '') + '"><i></i>' + statusText + '</span><button type="button" class="icon-btn" data-action="open-chat-hub" aria-label="新建对话" title="对话列表 / 新建">' + ic('plus', 18) + '</button></div></header>',
+      '<div class="chat-scroll" id="chatScroll">',
+      (messages.length ? '<div class="chat-messages">' + messages.map(chatMessageHTML).join('') + typing + '</div>' :
+        '<div class="chat-empty chat-empty-simple"><h2>直接开始聊吧</h2><p class="chat-intro">输入任何问题，或返回对话列表选择一个入口。</p></div>'),
+      '</div>',
+      chatComposerHTML(),
       '</div>'
     ].join('');
   }
@@ -1115,24 +1214,138 @@
     return '<div class="msg-row assistant"><span class="msg-avatar">' + ic('sprout', 15) + '</span><div class="msg-bubble assistant-bubble md">' + renderMarkdown(m.content) + '</div></div>';
   }
   function chatHTML() {
-    const messages = state.chat || [];
-    const hasMessages = messages.length > 0;
-    const statusText = api.configured ? '已连接' : '未配置';
-    return [
-      '<div class="chat-page">',
-      '<header class="chat-header"><div><p class="kicker">AI COACH</p><h1>教练</h1></div>',
-      '<div class="chat-head-right"><span class="status-pill' + (api.configured ? ' on' : '') + '"><i></i>' + statusText + '</span>',
-      (hasMessages ? '<button type="button" class="icon-btn" data-action="new-chat" aria-label="开始新对话">' + ic('edit', 17) + '</button>' : '') + '</div></header>',
-      '<div class="chat-scroll" id="chatScroll">',
-      (hasMessages ? '<div class="chat-messages">' + messages.map(chatMessageHTML).join('') + (ui.chatSending ? '<div class="msg-row assistant typing-row"><span class="msg-avatar">' + ic('sprout', 15) + '</span><div class="msg-bubble assistant-bubble typing-bubble"><span class="typing-dots"><i></i><i></i><i></i></span><span>教练正在想…</span></div></div>' : '') + '</div>' : chatEmptyHTML()),
-      '</div>',
-      '<div class="chat-composer">',
-      ((!api.configured && hasMessages) ? '<button type="button" class="composer-config" data-action="open-settings">' + ic('key', 15) + ' 尚未配置 AI 服务，点此填写 API Key ' + ic('chevronRight', 14) + '</button>' : ''),
-      '<p class="chat-disclaimer">' + ic('shield', 12) + ' AI 建议仅供日常参考，不替代医生或注册营养师</p>',
-      '<form class="composer" data-form="chat" autocomplete="off"><textarea id="chatInput" rows="1" maxlength="1000" placeholder="问问教练，比如今天怎么练、晚餐怎么吃…" aria-label="给教练发消息"' + (ui.chatSending ? ' disabled' : '') + '>' + SH.esc(ui.chatDraft) + '</textarea>',
-      '<button type="submit" class="send-btn" id="chatSend" aria-label="发送消息"' + (ui.chatSending || !ui.chatDraft.trim() ? ' disabled' : '') + '>' + ic('send', 20) + '</button></form>',
-      '</div></div>'
+    if (ui.chatView === 'thread' && getChatThread(ui.chatThreadId)) return chatThreadHTML();
+    return chatHubHTML();
+  }
+  function openChatHub() {
+    if (ui.chatSending) { toast('正在等待回复，请稍后再切换对话。', 'info'); return; }
+    ui.chatView = 'hub'; ui.chatDraft = ''; window.scrollTo(0, 0); render();
+  }
+  function openChatThread(id) {
+    if (ui.chatSending) { toast('正在等待回复，请稍后再切换对话。', 'info'); return; }
+    const thread = getChatThread(id); if (!thread) return;
+    ui.chatThreadId = id; ui.chatView = 'thread'; ui.chatDraft = ''; ui.tab = 'chat';
+    window.scrollTo(0, 0); render(); requestAnimationFrame(scrollChatBottom);
+  }
+  function startChatFromEntry(entryId) {
+    if (ui.chatSending) { toast('正在等待回复，请稍后再开始新对话。', 'info'); return; }
+    const entry = chatEntryById(entryId); if (!entry) return;
+    const now = Date.now(), id = SH.uid('chat');
+    const thread = { id, title: entry.title.slice(0, 24), entryId: entry.id, createdAt: now, updatedAt: now };
+    state.chatSessions.push(thread);
+    if (entry.opening) state.chat.push({ id: SH.uid('msg'), role: 'assistant', content: entry.opening, ts: now, sessionId: id });
+    state.chatUpdatedAt = now;
+    delete ui.chatSuggestions[id]; delete ui.chatFollowupLoading[id];
+    ui.chatThreadId = id; ui.chatView = 'thread'; ui.chatDraft = ''; ui.tab = 'chat';
+    saveState(); render(); requestAnimationFrame(scrollChatBottom);
+  }
+  function openManageChatEntriesSheet() {
+    const entries = state.chatEntries || [];
+    const html = [
+      sheetHead('管理对话入口', '这些入口会显示在教练页，最多 8 个。你可以修改名称、说明和开场白，也可以添加自己的入口。'),
+      '<div class="entry-manage-list">' + entries.map((e, i) => {
+        const pal = chatEntryPalette(i);
+        return '<div class="entry-manage-row"><span class="entry-manage-icon" style="--tone:' + pal.tone + ';--ink:' + pal.ink + '">' + ic(e.icon, 18) + '</span>' +
+          '<div class="entry-manage-copy"><strong>' + SH.esc(e.title) + '</strong><small>' + SH.esc(e.description || '暂无说明') + '</small></div>' +
+          '<span class="entry-manage-actions"><button type="button" class="thread-mini" data-action="edit-chat-entry" data-id="' + SH.esc(e.id) + '" aria-label="编辑入口">' + ic('edit', 14) + '</button>' +
+          '<button type="button" class="thread-mini danger" data-action="delete-chat-entry" data-id="' + SH.esc(e.id) + '" aria-label="删除入口">' + ic('trash', 14) + '</button></span></div>';
+      }).join('') + '</div>',
+      (entries.length ? '' : '<div class="hub-empty"><p>还没有对话入口，点下面按钮添加一个。</p></div>'),
+      (entries.length >= 8 ? '<p class="field-hint">已达到 8 个入口上限；删除一个后再添加。</p>' : '<button type="button" class="btn-secondary btn-block" data-action="edit-chat-entry" data-id="">' + ic('plus', 16) + ' 添加自定义入口</button>'),
+      '<div class="sheet-actions"><button type="button" class="btn-secondary" data-action="reset-chat-entries">恢复默认入口</button><button type="button" class="btn-primary" data-action="close-sheet">完成</button></div>',
+      '<p class="field-hint">修改或删除入口不会删除已经保存的历史对话；“随便聊聊”之类的入口点开后仍可以聊任何话题。</p>'
     ].join('');
+    openSheet('chat-entries', html);
+  }
+  function openChatEntryForm(entryId) {
+    const existing = entryId ? chatEntryById(entryId) : null;
+    const e = existing || { title: '', description: '', opening: '', icon: 'sparkles' };
+    const html = [
+      sheetHead(existing ? '编辑对话入口' : '添加自定义入口', '入口会显示在教练页的“对话入口”中；点开后会以这里的开场白开始一段新对话。'),
+      '<form data-form="chat-entry" novalidate>',
+      '<input type="hidden" name="entryId" value="' + SH.esc(entryId || '') + '">',
+      '<label class="form-row"><span class="field-label">入口名称 <em>必填</em></span><input class="input" id="chatEntryTitle" name="title" maxlength="14" autocomplete="off" placeholder="例如：学习搭子" value="' + SH.esc(e.title) + '"></label>',
+      '<label class="form-row"><span class="field-label">一句说明 <small>可选</small></span><input class="input" id="chatEntryDesc" name="description" maxlength="40" autocomplete="off" placeholder="显示在入口名称下方" value="' + SH.esc(e.description) + '"></label>',
+      '<label class="form-row"><span class="field-label">开场白 <small>可选</small></span><textarea class="input" id="chatEntryOpening" name="opening" rows="3" maxlength="300" placeholder="点开入口后，助手说的第一句话">' + SH.esc(e.opening) + '</textarea></label>',
+      '<div class="form-row"><span class="field-label">图标</span><div class="entry-icon-picker">' +
+        SH.CHAT_ENTRY_ICONS.map((icn) => '<label><input type="radio" name="icon" value="' + icn + '"' + (e.icon === icn ? ' checked' : '') + '><span>' + ic(icn, 19) + '</span></label>').join('') + '</div></div>',
+      '<p class="field-hint">开场白会作为这段对话中助手的第一条消息；留空则创建空白对话。入口名称最多 14 个字。</p>',
+      '<p class="form-error" hidden></p>',
+      '<div class="sheet-actions"><button type="button" class="btn-secondary" data-action="close-sheet">取消</button><button type="submit" class="btn-primary">保存入口</button></div>',
+      '</form>'
+    ].join('');
+    openSheet('chat-entry-form', html);
+  }
+  async function saveChatEntryForm(form) {
+    clearFormErrors(form);
+    const fd = new FormData(form);
+    const id = String(fd.get('entryId') || '').trim();
+    const title = SH.cleanText(fd.get('title'), 16);
+    const description = SH.cleanText(fd.get('description'), 60);
+    const opening = SH.cleanText(fd.get('opening'), 500);
+    const icon = SH.CHAT_ENTRY_ICONS.includes(String(fd.get('icon'))) ? String(fd.get('icon')) : 'sparkles';
+    if (!title) { inlineFormError(form, '请给这个入口起个名字。'); return; }
+    const existing = id ? chatEntryById(id) : null;
+    if (existing) {
+      existing.title = title; existing.description = description; existing.opening = opening; existing.icon = icon;
+    } else {
+      if ((state.chatEntries || []).length >= 8) { inlineFormError(form, '最多只能有 8 个对话入口。'); return; }
+      const entry = SH.normalizeChatEntry({ id: SH.uid('entry'), title, description, opening, icon, createdAt: Date.now(), updatedAt: Date.now() });
+      if (!entry) { inlineFormError(form, '入口格式有误，请检查后再保存。'); return; }
+      state.chatEntries.push(entry);
+    }
+    saveState(); closeSheet(); openManageChatEntriesSheet(); render();
+    toast(existing ? '已更新对话入口' : '已添加对话入口');
+  }
+  function openRenameChatThreadSheet(id) {
+    const thread = getChatThread(id); if (!thread) return;
+    const html = [
+      sheetHead('重命名对话', '给这段对话起一个容易认出的名字。'),
+      '<form data-form="chat-thread-rename" novalidate>',
+      '<input type="hidden" name="threadId" value="' + SH.esc(id) + '">',
+      '<label class="form-row"><span class="field-label">对话名称</span><input class="input" id="chatThreadTitle" name="title" maxlength="24" autocomplete="off" value="' + SH.esc(thread.title) + '"></label>',
+      '<p class="form-error" hidden></p>',
+      '<div class="sheet-actions"><button type="button" class="btn-secondary" data-action="close-sheet">取消</button><button type="submit" class="btn-primary">保存名称</button></div>',
+      '</form>'
+    ].join('');
+    openSheet('chat-thread-rename', html);
+  }
+  async function saveChatThreadName(form) {
+    clearFormErrors(form);
+    const fd = new FormData(form);
+    const id = String(fd.get('threadId') || '');
+    const title = SH.cleanText(fd.get('title'), 24);
+    if (!title) { inlineFormError(form, '请填写对话名称。'); return; }
+    const thread = getChatThread(id);
+    if (!thread) { closeSheet(); return; }
+    thread.title = title; thread.updatedAt = Date.now();
+    saveState(); closeSheet(); render(); toast('对话已重命名');
+  }
+  async function deleteChatThread(id) {
+    const thread = getChatThread(id); if (!thread) return;
+    if (ui.chatSending && ui.chatSendingThread === id) { toast('正在等待回复，请稍后再删除这段对话。', 'info'); return; }
+    const count = chatThreadMessages(id).length;
+    const ok = await confirmDialog({ title: '删除这段对话？', body: '「' + thread.title + '」的 ' + count + ' 条消息会从本机删除，并在下次云同步时同步删除，且无法恢复。', primaryLabel: '删除对话', danger: true });
+    if (!ok) return;
+    state.chat = state.chat.filter((m) => m.sessionId !== id);
+    state.chatSessions = state.chatSessions.filter((t) => t.id !== id);
+    delete ui.chatSuggestions[id]; delete ui.chatFollowupLoading[id];
+    if (ui.chatThreadId === id) { ui.chatThreadId = null; if (ui.chatView === 'thread') ui.chatView = 'hub'; }
+    state.chatUpdatedAt = Date.now(); saveState(); render(); toast('对话已删除');
+  }
+  async function deleteChatEntry(id) {
+    const entry = chatEntryById(id); if (!entry) return;
+    const ok = await confirmDialog({ title: '删除这个对话入口？', body: '「' + entry.title + '」会从入口列表中移除；已经保存的历史对话不会受影响。删除默认入口后可在“管理对话入口”里恢复默认。', primaryLabel: '删除入口', danger: true });
+    if (!ok) return;
+    state.chatEntries = state.chatEntries.filter((e) => e.id !== id);
+    saveState(); openManageChatEntriesSheet(); render(); toast('对话入口已删除');
+  }
+  async function resetChatEntries() {
+    const ok = await confirmDialog({ title: '恢复默认对话入口？', body: '将恢复“饮食规划、健身指导、跑步指导、随便聊聊”四个默认入口；你添加或修改的入口会被替换，历史对话不受影响。', primaryLabel: '恢复默认' });
+    if (!ok) return;
+    const now = Date.now();
+    state.chatEntries = SH.defaultChatEntries().map((e) => Object.assign({}, e, { updatedAt: now }));
+    saveState(); openManageChatEntriesSheet(); render(); toast('已恢复默认对话入口');
   }
 
   // ---------- Profile ----------
@@ -1617,7 +1830,7 @@
     imageCache.clear();
     ui.selectedDate = SH.todayKey(); ui.weekAnchor = SH.todayKey();
     ui.workoutView = { range: 'week', anchor: SH.todayKey() };
-    ui.showAllWorkouts = false; ui.chatDraft = ''; ui.chatSending = false;
+    ui.showAllWorkouts = false; resetChatUi(); ui.expandedMeals = {};
   }
   async function guardDemo() {
     if (!state.isDemo) return true;
@@ -1914,16 +2127,85 @@
   }
 
   // ---------- Chat sending ----------
+  function localFollowupQuestions(threadId) {
+    const recent = chatThreadMessages(threadId).filter((m) => !m.error && m.content).slice(-3).map((m) => String(m.content || '')).join(' ');
+    let out;
+    if (/训练|健身|运动|跑步|力量|减脂|增肌|深蹲|配速|拉伸|恢复/.test(recent)) out = ['能帮我排成一周的具体计划吗？', '新手最容易忽略什么？', '如果时间不够，最短怎么练？'];
+    else if (/吃|餐|热量|营养|蛋白|碳水|脂肪|食谱|饮食|食材/.test(recent)) out = ['能按这个思路给我一份一天示例菜单吗？', '有哪些方便替换的食材？', '大概坚持多久能看到变化？'];
+    else out = ['能再展开说说吗？', '能举一个具体的例子吗？', '接下来我可以做什么？'];
+    for (const q of ['能再详细解释一下吗？', '能举个例子说明吗？', '下一步我该怎么做？', '这样做的常见误区是什么？']) {
+      if (out.length >= 3) break;
+      if (!out.includes(q)) out.push(q);
+    }
+    return out.slice(0, 3);
+  }
+  async function requestChatSuggestionsJson(threadId) {
+    const deepSeek = isDeepSeekModel(api.model);
+    const attempts = [
+      { jsonMode: true, disableThinking: deepSeek, maxTokens: 512 },
+      { jsonMode: false, disableThinking: deepSeek, maxTokens: 512 },
+      { jsonMode: false, disableThinking: false, maxTokens: 900 }
+    ];
+    for (let i = 0; i < attempts.length; i++) {
+      if (!api.configured) break;
+      const res = await Nutri.aiRequest('chat', JSON.stringify(SH.buildChatSuggestionsRequest(api.model, threadId, attempts[i])));
+      if (!res || !res.ok) {
+        const status = Number(res && res.status) || 0;
+        if (i < attempts.length - 1 && (status === 400 || status === 422)) continue;
+        break;
+      }
+      let payload;
+      try { payload = JSON.parse(res.body); } catch (e) { continue; }
+      let info;
+      try { info = SH.inspectAssistantPayload(payload); } catch (e) { continue; }
+      if (!info.content) continue;
+      let obj;
+      try { obj = SH.extractJsonObject(info.content, (o) => o && Array.isArray(o.questions)); } catch (e) { continue; }
+      const uniq = Array.from(new Set(obj.questions.map((q) => SH.cleanText(q, 60)).filter(Boolean))).slice(0, 3);
+      if (uniq.length >= 3) return uniq;
+      if (uniq.length) return uniq.concat(localFollowupQuestions(threadId).filter((q) => !uniq.includes(q))).slice(0, 3);
+    }
+    return localFollowupQuestions(threadId);
+  }
+  async function requestChatFollowups(threadId, lastAssistantId) {
+    if (!threadId || !api.configured) return;
+    const thread = getChatThread(threadId); if (!thread) return;
+    const last = chatThreadMessages(threadId).slice(-1)[0];
+    if (!last || last.id !== lastAssistantId) return;
+    ui.chatFollowupLoading[threadId] = true;
+    if (ui.tab === 'chat' && ui.chatView === 'thread' && ui.chatThreadId === threadId) { render(); requestAnimationFrame(scrollChatBottom); }
+    let items = null;
+    try { items = await requestChatSuggestionsJson(threadId); } catch (e) { items = localFollowupQuestions(threadId); }
+    if (!items || !items.length) items = localFollowupQuestions(threadId);
+    delete ui.chatFollowupLoading[threadId];
+    const stillLast = chatThreadMessages(threadId).slice(-1)[0];
+    if (stillLast && stillLast.id === lastAssistantId && items && items.length) {
+      ui.chatSuggestions[threadId] = { lastMessageId: lastAssistantId, items: items.slice(0, 3) };
+    }
+    if (ui.tab === 'chat' && ui.chatView === 'thread' && ui.chatThreadId === threadId) { render(); requestAnimationFrame(scrollChatBottom); }
+  }
   async function sendChatMessage(text) {
     if (ui.chatSending) return;
     const message = String(text == null ? ui.chatDraft : text).trim().slice(0, 1000);
     if (!message) return;
     if (!api.configured) { toast('先填写 API Key，再和教练对话。', 'info'); openSettingsSheet(); return; }
-    ui.chatSending = true; ui.chatDraft = '';
-    state.chat.push({ id: SH.uid('msg'), role: 'user', content: message, ts: Date.now() });
-    state.chatUpdatedAt = Date.now(); saveState();
+    let threadId = ui.chatThreadId;
+    let thread = (ui.chatView === 'thread') ? getChatThread(threadId) : null;
+    if (!thread) {
+      threadId = SH.uid('chat');
+      const now = Date.now();
+      thread = { id: threadId, title: threadTitleFromMessage(message), entryId: '', createdAt: now, updatedAt: now };
+      state.chatSessions.push(thread);
+      ui.chatThreadId = threadId; ui.chatView = 'thread';
+    }
+    const now = Date.now();
+    ui.chatSending = true; ui.chatSendingThread = threadId; ui.chatDraft = '';
+    state.chat.push({ id: SH.uid('msg'), role: 'user', content: message, ts: now, sessionId: threadId });
+    thread.updatedAt = now; state.chatUpdatedAt = now;
+    delete ui.chatSuggestions[threadId]; delete ui.chatFollowupLoading[threadId];
+    saveState();
     ui.tab = 'chat'; window.scrollTo(0, 0); render();
-    await requestCoachReply();
+    await requestCoachReply(threadId);
   }
   function isOptionalParamRejection(res) {
     const status = Number(res && res.status) || 0;
@@ -1931,17 +2213,19 @@
     const text = String((res && res.error) || '') + ' ' + String((res && res.body) || '');
     return /response_format|json_object|thinking|reasoning_effort|unknown|unrecognized|unsupported|not support|extra|invalid.*(?:param|field)|bad request|未知|不支持|非法|参数/i.test(text);
   }
-  async function requestCoachReply() {
+  async function requestCoachReply(threadId) {
     const epoch = ui.dataEpoch || 0;
+    if (!getChatThread(threadId)) { ui.chatSending = false; ui.chatSendingThread = null; return; }
+    let replied = false, replyId = null;
     try {
       const deepSeek = isDeepSeekModel(api.model);
-      let res = await Nutri.aiRequest('chat', JSON.stringify(SH.buildChatRequest(api.model, { disableThinking: deepSeek })));
-      if (epoch !== (ui.dataEpoch || 0)) { ui.chatSending = false; return; }
+      let res = await Nutri.aiRequest('chat', JSON.stringify(SH.buildChatRequest(api.model, { disableThinking: deepSeek, sessionId: threadId })));
+      if (epoch !== (ui.dataEpoch || 0)) { ui.chatSending = false; ui.chatSendingThread = null; return; }
       if ((!res || !res.ok) && deepSeek && isOptionalParamRejection(res)) {
         // A third-party DeepSeek-compatible gateway may not know the `thinking` extension.
-        res = await Nutri.aiRequest('chat', JSON.stringify(SH.buildChatRequest(api.model, { disableThinking: false })));
+        res = await Nutri.aiRequest('chat', JSON.stringify(SH.buildChatRequest(api.model, { disableThinking: false, sessionId: threadId })));
       }
-      if (epoch !== (ui.dataEpoch || 0)) { ui.chatSending = false; return; }
+      if (epoch !== (ui.dataEpoch || 0)) { ui.chatSending = false; ui.chatSendingThread = null; return; }
       if (!res || !res.ok) throw failureError(res);
       let payload;
       try { payload = JSON.parse(res.body); }
@@ -1952,24 +2236,34 @@
         throw SH.appError(info.reasoning ? '模型只返回了思考过程，没有给出最终回复。请重试或更换非思考模型。' : '模型没有返回可显示的内容，请重试或更换模型。', 'EMPTY_RESPONSE');
       }
       const reply = info.content;
-      state.chat.push({ id: SH.uid('msg'), role: 'assistant', content: reply, ts: Date.now() });
+      replyId = SH.uid('msg');
+      const now = Date.now();
+      state.chat.push({ id: replyId, role: 'assistant', content: reply, ts: now, sessionId: threadId });
+      const thread = getChatThread(threadId); if (thread) thread.updatedAt = now;
+      replied = true;
     } catch (e) {
-      if (epoch !== (ui.dataEpoch || 0)) { ui.chatSending = false; return; }
-      state.chat.push({ id: SH.uid('msg'), role: 'assistant', content: '', error: true, errorMessage: (e && e.message) || '请求失败，请稍后再试。', ts: Date.now() });
+      if (epoch !== (ui.dataEpoch || 0)) { ui.chatSending = false; ui.chatSendingThread = null; return; }
+      const now = Date.now();
+      state.chat.push({ id: SH.uid('msg'), role: 'assistant', content: '', error: true, errorMessage: (e && e.message) || '请求失败，请稍后再试。', ts: now, sessionId: threadId });
+      const thread = getChatThread(threadId); if (thread) thread.updatedAt = now;
     } finally {
       if (epoch === (ui.dataEpoch || 0)) {
-        ui.chatSending = false; state.chatUpdatedAt = Date.now(); saveState();
-        if (ui.tab === 'chat') { render(); requestAnimationFrame(scrollChatBottom); }
+        ui.chatSending = false; ui.chatSendingThread = null; state.chatUpdatedAt = Date.now(); saveState();
+        if (ui.tab === 'chat') { render(); if (ui.chatView === 'thread') requestAnimationFrame(scrollChatBottom); }
       }
+      if (replied && replyId && epoch === (ui.dataEpoch || 0)) requestChatFollowups(threadId, replyId);
     }
   }
   async function retryChat(messageId) {
     if (ui.chatSending) return;
     if (!api.configured) { openSettingsSheet(); return; }
-    const idx = state.chat.findIndex((m) => m.id === messageId && m.error);
+    const threadId = ui.chatThreadId;
+    if (!threadId) return;
+    const idx = state.chat.findIndex((m) => m.id === messageId && m.error && m.sessionId === threadId);
     if (idx >= 0) state.chat.splice(idx, 1);
-    ui.chatSending = true; saveState(); render();
-    await requestCoachReply();
+    delete ui.chatSuggestions[threadId]; delete ui.chatFollowupLoading[threadId];
+    ui.chatSending = true; ui.chatSendingThread = threadId; saveState(); render();
+    await requestCoachReply(threadId);
   }
 
   // ---------- Forms ----------
@@ -1986,6 +2280,8 @@
   }
   async function handleForm(formName, form) {
     if (formName === 'chat') { await sendChatMessage(); return; }
+    if (formName === 'chat-entry') { await saveChatEntryForm(form); return; }
+    if (formName === 'chat-thread-rename') { await saveChatThreadName(form); return; }
     if (formName === 'paste-ai') { await handlePasteImport(form); return; }
     if (formName === 'cloud-auth') { await handleCloudAuth(form); return; }
     clearFormErrors(form);
@@ -2221,7 +2517,7 @@
       ui.dataEpoch = (ui.dataEpoch || 0) + 1;
       state = imported; saveState();
       await SH.idbClearImages(); imageCache.clear();
-      clearScanState(); ui.chatDraft = ''; ui.chatSending = false;
+      clearScanState(); resetChatUi(); ui.expandedMeals = {};
       ui.selectedDate = SH.todayKey(); ui.weekAnchor = SH.todayKey(); ui.tab = 'today'; ui.showAllWorkouts = false;
       ui.workoutView = { range: 'week', anchor: SH.todayKey() };
       closeSheet(); window.scrollTo(0, 0); render(); toast('备份已导入');
@@ -2346,14 +2642,24 @@
       }
       case 'test-connection': await handleTestConnection(); return;
       case 'clear-key': await handleClearKey(); return;
-      case 'suggest-chat': { const idx = Number(ds.index); if (SUGGESTIONS[idx]) await sendChatMessage(SUGGESTIONS[idx].text); return; }
-      case 'new-chat': {
-        if (!state.chat.length) return;
-        const ok = await confirmDialog({ title: '开始新对话？', body: '当前对话记录会被清空，饮食、训练和其他记录不会受影响。', primaryLabel: '开始新对话' });
-        if (!ok) return;
-        state.chat = []; state.chatUpdatedAt = Date.now(); saveState(); ui.chatDraft = ''; render(); requestAnimationFrame(scrollChatBottom); return;
+      case 'open-chat-hub': openChatHub(); return;
+      case 'open-chat-thread': openChatThread(ds.id); return;
+      case 'start-chat-entry': startChatFromEntry(ds.id); return;
+      case 'manage-chat-entries': openManageChatEntriesSheet(); return;
+      case 'edit-chat-entry': openChatEntryForm(ds.id || ''); return;
+      case 'delete-chat-entry': await deleteChatEntry(ds.id); return;
+      case 'reset-chat-entries': await resetChatEntries(); return;
+      case 'rename-chat-thread': openRenameChatThreadSheet(ds.id); return;
+      case 'delete-chat-thread': await deleteChatThread(ds.id); return;
+      case 'ask-followup': {
+        const data = ui.chatSuggestions[ui.chatThreadId];
+        const q = data && data.items && data.items[Number(ds.index)];
+        if (q) { delete ui.chatSuggestions[ui.chatThreadId]; await sendChatMessage(q); }
+        return;
       }
+      case 'new-chat': openChatHub(); return;
       case 'retry-chat': await retryChat(ds.id); return;
+      case 'toggle-meal-items': if (ds.id) { ui.expandedMeals[ds.id] = !ui.expandedMeals[ds.id]; render(); } return;
       case 'export-data': await exportData(); return;
       case 'trigger-import': { const inp = $('#importInput'); inp.value = ''; inp.click(); return; }
       default: return;
@@ -2424,6 +2730,7 @@
     window.__handleBack = function () {
       if (ui.dialog) { resolveDialog(false); return true; }
       if (ui.sheet) { closeSheet(); return true; }
+      if (state.onboarded && ui.tab === 'chat' && ui.chatView === 'thread') { openChatHub(); return true; }
       if (state.onboarded && ui.tab !== 'today') { switchTab('today'); return true; }
       return false;
     };
