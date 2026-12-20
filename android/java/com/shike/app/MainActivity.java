@@ -189,8 +189,14 @@ public class MainActivity extends Activity {
                 }
                 return textResponse(404, "Not found");
             }
+            String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase();
+            // Cloud sync is the only direct web-layer network path: Supabase Auth + PostgREST over HTTPS.
+            // Local hosts are allowed for browser/emulator development. Everything else stays blocked.
+            if ("https".equalsIgnoreCase(scheme) && (host.equals("supabase.co") || host.endsWith(".supabase.co"))) return null;
+            if (("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)) &&
+                ("127.0.0.1".equals(host) || "localhost".equals(host) || "10.0.2.2".equals(host))) return null;
             if ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)) {
-                // The web layer never calls the network directly; all model traffic goes through Bridge.
+                // Model traffic and all other network access go through the native Bridge.
                 return textResponse(403, "Network requests are handled natively");
             }
             return null;

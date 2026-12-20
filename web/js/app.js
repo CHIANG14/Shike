@@ -3,6 +3,8 @@
 
   let state = SH.loadState();
   let api = Nutri.getApiMeta();
+  let lastSyncSnapshot = state.isDemo ? null : JSON.stringify(state);
+  let lastSyncWasDemo = state.isDemo;
   const imageCache = new Map();
   const SCAN_STAGES = [
     '正在观察图片里的食物…',
@@ -22,22 +24,373 @@
     selectedDate: SH.todayKey(),
     weekAnchor: SH.todayKey(),
     showAllWorkouts: false,
+    workoutView: { range: 'week', anchor: SH.todayKey() },
     chatDraft: '',
     chatSending: false,
     sheet: null,
     settings: null,
     dialog: null,
+    pasteDraft: '', pasteSession: null, pasteMealType: null,
+    authMode: 'login', authDraftEmail: '', authBusy: false,
     scan: {
       mode: 'idle', mealType: autoMealType(), note: '', preview: null, imageUrl: null,
-      photoIsSample: false, isExample: false, result: null, error: null, reqToken: 0, loadingStage: 0
+      photoIsSample: false, isExample: false, origin: 'photo', sourceText: '', result: null, error: null, reqToken: 0, loadingStage: 0
     },
     scanLoadingTimer: null
   };
+  const cloud = { auth: null, busy: false, error: '', lastSyncAt: 0, lastUserId: '', revision: 0 };
+  let cloudSyncTimer = null;
+  let cloudSyncInFlight = false;
 
   function ic(name, size, cls) { return window.icon(name, size || 20, cls || ''); }
   function $(sel, root) { return (root || document).querySelector(sel); }
   function $$(sel, root) { return Array.from((root || document).querySelectorAll(sel)); }
-  function saveState() { SH.setState(state); return SH.saveState(); }
+  function stampLocalChanges() {
+    if (!state || state.isDemo) return;
+    if (!state.sync) state.sync = SH.normalizeSyncMeta(null);
+    if (!lastSyncSnapshot) return;
+    let prev;
+    try { prev = JSON.parse(lastSyncSnapshot); } catch (e) { return; }
+    if (!prev || prev.isDemo) return;
+    const sync = state.sync;
+    const t = sync.tombstones;
+    const now = Date.now();
+    const keyOf = (col, rec) => col === 'weights' ? rec.date : rec.id;
+    ['meals', 'workouts', 'weights', 'chat'].forEach((col) => {
+      const prevMap = new Map((prev[col] || []).map((r) => [keyOf(col, r), r]));
+      const curMap = new Map((state[col] || []).map((r) => [keyOf(col, r), r]));
+      prevMap.forEach((_, key) => { if (key && !curMap.has(key)) t[col][key] = Math.max(t[col][key] || 0, now); });
+      curMap.forEach((rec, key) => {
+        if (!key) return;
+        const old = prevMap.get(key);
+        if (!old) return;
+        if (JSON.stringify(rec) !== JSON.stringify(old)) {
+          rec.updatedAt = Math.max(now, (Number(old.updatedAt) || 0) + 1, (Number(rec.updatedAt) || 0) + 1);
+        }
+      });
+    });
+    if (JSON.stringify(prev.profile) !== JSON.stringify(state.profile)) {
+      sync.profileUpdatedAt = Math.max(now, (Number(prev.sync && prev.sync.profileUpdatedAt) || 0) + 1);
+    }
+    if (JSON.stringify(prev.goals) !== JSON.stringify(state.goals)) {
+      sync.goalsUpdatedAt = Math.max(now, (Number(prev.sync && prev.sync.goalsUpdatedAt) || 0) + 1);
+    }
+  }
+  function saveState() {
+    stampLocalChanges();
+    SH.setState(state);
+    const ok = SH.saveState();
+    lastSyncWasDemo = state.isDemo;
+    lastSyncSnapshot = state.isDemo ? null : JSON.stringify(state);
+    if (!state.isDemo) { try { scheduleCloudSync(); } catch (e) {} }
+    return ok;
+  }
+
+  // ---------- Account & cloud sync (Supabase) ----------
+  function cloudConfig() {
+    let url = SH.CLOUD_CONFIG.url || '', anonKey = SH.CLOUD_CONFIG.anonKey || '';
+    try {
+      const raw = localStorage.getItem('shike.cloud.config.v1');
+      if (raw) { const o = JSON.parse(raw); if (o && o.url && o.anonKey) { url = String(o.url); anonKey = String(o.anonKey); } }
+    } catch (e) { /* fall back to the bundled project config */ }
+    return { url: String(url || '').replace(/\/+$/, ''), anonKey: String(anonKey || '') };
+  }
+  function cloudConfigured() { const c = cloudConfig(); return !!(c.url && c.anonKey); }
+  function loadAuthSession() {
+    try {
+      const s = JSON.parse(localStorage.getItem(SH.AUTH_KEY) || 'null');
+      return s && s.access_token && s.user && s.user.id ? s : null;
+    } catch (e) { return null; }
+  }
+  function loadCloudMeta() {
+    try { return JSON.parse(localStorage.getItem('shike.cloud.meta.v1') || '{}') || {}; } catch (e) { return {}; }
+  }
+  function saveCloudMeta() {
+    try { localStorage.setItem('shike.cloud.meta.v1', JSON.stringify({ lastUserId: cloud.lastUserId || '', lastSyncAt: cloud.lastSyncAt || 0, revision: cloud.revision || 0 })); } catch (e) {}
+  }
+  function saveAuthSession(session) {
+    cloud.auth = session;
+    try { localStorage.setItem(SH.AUTH_KEY, JSON.stringify(session)); } catch (e) {}
+  }
+  function clearAuthSession() {
+    cloud.auth = null;
+    try { localStorage.removeItem(SH.AUTH_KEY); } catch (e) {}
+  }
+  function cloudEmail() { return cloud.auth && cloud.auth.user && cloud.auth.user.email ? cloud.auth.user.email : ''; }
+  function syncTimeLabel(ts) {
+    if (!ts) return '尚未同步';
+    const diff = Date.now() - ts;
+    if (diff < 60000) return '刚刚';
+    const d = new Date(ts), now = new Date();
+    const hm = SH.pad2(d.getHours()) + ':' + SH.pad2(d.getMinutes());
+    return d.toDateString() === now.toDateString() ? '今天 ' + hm : (d.getMonth() + 1) + '月' + d.getDate() + '日 ' + hm;
+  }
+  function hasPersonalData(s) {
+    return !!(s && (s.meals.length || s.workouts.length || s.weights.length || s.chat.length || (s.profile && s.profile.name)));
+  }
+  async function readJsonSafe(res) { try { return await res.json(); } catch (e) { return null; } }
+  function authErrorMessage(data, status) {
+    const raw = data && (data.error_description || data.msg || data.message || (typeof data.error === 'string' ? data.error : '')) || '';
+    const m = String(raw).toLowerCase();
+    if (/invalid login credentials/.test(m)) return '邮箱或密码不正确。';
+    if (/email not confirmed/.test(m)) return '邮箱还没有验证。请先点击确认邮件里的链接，再回来登录。';
+    if (/already registered|already been registered/.test(m)) return '这个邮箱已经注册过了，请直接登录。';
+    if (/password/.test(m) && /at least|short|weak|characters/.test(m)) return '密码至少需要 6 位字符。';
+    if (/rate limit|too many|over_.*limit/.test(m)) return '操作太频繁，请稍等一会儿再试。';
+    if (/invalid.*email|unable to validate email/.test(m)) return '邮箱格式不正确，请检查后重试。';
+    if (/signups not allowed|signup.*disabled/.test(m)) return '当前 Supabase 项目未开放注册，请在后台开启 Email 注册。';
+    return raw ? '账号服务：' + String(raw).slice(0, 160) : '账号服务暂时不可用（HTTP ' + status + '），请稍后重试。';
+  }
+  function cloudApiErrorMessage(data, status) {
+    const raw = data && (data.message || data.error_description || data.msg || data.hint || '') || '';
+    if (status === 401 || status === 403) return '登录状态已失效，请重新登录账号。';
+    if ((data && data.code === '42P01') || /relation .*shike_sync_state.* does not exist|could not find the table/i.test(String(raw))) return '云端数据表不存在，请先在 Supabase SQL Editor 执行 supabase/schema.sql。';
+    if (/row-level security|permission denied/i.test(String(raw))) return '云端拒绝访问：请确认已执行 supabase/schema.sql 的 RLS 策略。';
+    return '云同步失败：' + (raw ? String(raw).slice(0, 150) : 'HTTP ' + status);
+  }
+  async function cloudAuthRequest(path, body, token) {
+    const cfg = cloudConfig();
+    if (!cloudConfigured()) throw SH.appError('云同步服务尚未配置。', 'CLOUD_UNCONFIGURED');
+    let res;
+    try {
+      res = await fetch(cfg.url + path, { method: 'POST', headers: Object.assign({ apikey: cfg.anonKey, 'Content-Type': 'application/json' }, token ? { Authorization: 'Bearer ' + token } : {}), body: JSON.stringify(body || {}) });
+    } catch (e) { throw SH.appError('无法连接账号服务，请检查网络后重试。', 'NETWORK_ERROR'); }
+    return { res, data: await readJsonSafe(res) };
+  }
+  function sessionFromAuth(data, email) {
+    if (!data || !data.access_token || !data.user || !data.user.id) throw SH.appError('账号服务没有返回有效的登录会话，请稍后重试。', 'AUTH_ERROR');
+    return {
+      access_token: data.access_token, refresh_token: data.refresh_token || '',
+      expires_at: Number(data.expires_at) || (Math.floor(Date.now() / 1000) + Number(data.expires_in || 3600)),
+      user: { id: data.user.id, email: data.user.email || email || '' }
+    };
+  }
+  async function signInCloud(email, password) {
+    const { res, data } = await cloudAuthRequest('/auth/v1/token?grant_type=password', { email, password });
+    if (!res.ok) throw SH.appError(authErrorMessage(data, res.status), 'AUTH_ERROR');
+    return sessionFromAuth(data, email);
+  }
+  async function signUpCloud(email, password) {
+    const { res, data } = await cloudAuthRequest('/auth/v1/signup', { email, password });
+    if (!res.ok) throw SH.appError(authErrorMessage(data, res.status), 'AUTH_ERROR');
+    if (data && data.access_token && data.user) return { session: sessionFromAuth(data, email) };
+    return { needsConfirmation: true };
+  }
+  async function ensureFreshCloudSession() {
+    if (!cloud.auth || !cloud.auth.access_token) throw SH.appError('请先登录账号。', 'AUTH_EXPIRED');
+    const now = Math.floor(Date.now() / 1000);
+    if (!cloud.auth.expires_at || cloud.auth.expires_at > now + 90) return;
+    if (!cloud.auth.refresh_token) { clearAuthSession(); throw SH.appError('登录已过期，请重新登录账号。', 'AUTH_EXPIRED'); }
+    const { res, data } = await cloudAuthRequest('/auth/v1/token?grant_type=refresh_token', { refresh_token: cloud.auth.refresh_token });
+    if (!res.ok || !data || !data.access_token) { clearAuthSession(); throw SH.appError('登录已过期，请重新登录账号。', 'AUTH_EXPIRED'); }
+    saveAuthSession(sessionFromAuth(data, cloudEmail()));
+  }
+  async function cloudRequest(method, path, body, extraHeaders) {
+    const cfg = cloudConfig();
+    if (!cloudConfigured()) throw SH.appError('云同步服务尚未配置。', 'CLOUD_UNCONFIGURED');
+    if (!cloud.auth) throw SH.appError('请先登录账号。', 'AUTH_EXPIRED');
+    const headers = Object.assign({ apikey: cfg.anonKey, Authorization: 'Bearer ' + cloud.auth.access_token }, extraHeaders || {});
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    let res;
+    try { res = await fetch(cfg.url + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) }); }
+    catch (e) { throw SH.appError('无法连接云同步服务，请检查网络后重试。', 'NETWORK_ERROR'); }
+    const data = await readJsonSafe(res);
+    if (!res.ok) {
+      const err = new Error(cloudApiErrorMessage(data, res.status));
+      err.code = (res.status === 401 || res.status === 403) ? 'AUTH_EXPIRED' : 'CLOUD_ERROR'; err.status = res.status;
+      throw err;
+    }
+    return data;
+  }
+  async function getCloudRow() {
+    const uid = cloud.auth.user.id;
+    const data = await cloudRequest('GET', '/rest/v1/shike_sync_state?user_id=eq.' + encodeURIComponent(uid) + '&select=state,revision,updated_at');
+    if (!Array.isArray(data)) throw SH.appError('云端返回的数据格式不正确。', 'CLOUD_ERROR');
+    return data[0] || null;
+  }
+  async function authLogoutToken(token) {
+    try { await cloudAuthRequest('/auth/v1/logout', {}, token || null); } catch (e) { /* best effort */ }
+  }
+  function scheduleCloudSync(delay) {
+    if (!cloud.auth || !cloudConfigured()) return;
+    if (cloudSyncTimer) clearTimeout(cloudSyncTimer);
+    cloudSyncTimer = setTimeout(() => { cloudSyncTimer = null; syncCloudNow({ silent: true }); }, delay == null ? 1800 : delay);
+  }
+  async function syncCloudNow(opts) {
+    opts = opts || {};
+    if (!cloud.auth) return { ok: false, error: '请先登录账号。' };
+    if (!cloudConfigured()) { cloud.error = '云同步服务尚未配置。'; return { ok: false, error: cloud.error }; }
+    if (cloudSyncInFlight) return { ok: false, queued: true };
+    cloudSyncInFlight = true; cloud.busy = true; cloud.error = '';
+    if (cloudSyncTimer) { clearTimeout(cloudSyncTimer); cloudSyncTimer = null; }
+    const beforeSig = JSON.stringify(state);
+    try {
+      await ensureFreshCloudSession();
+      const uid = cloud.auth.user.id;
+      let saved = false, lastMerged = null;
+      for (let attempt = 0; attempt < 4 && !saved; attempt++) {
+        const row = await getCloudRow();
+        const base = (opts.replaceLocal || state.isDemo) ? SH.createEmptyState(true) : state;
+        const merged = SH.mergeStates(base, row ? row.state : null);
+        if (row) {
+          const rev = Number(row.revision) || 0;
+          const data = await cloudRequest('PATCH', '/rest/v1/shike_sync_state?user_id=eq.' + encodeURIComponent(uid) + '&revision=eq.' + rev, { state: merged, revision: rev + 1 }, { Prefer: 'return=representation' });
+          if (Array.isArray(data) && data.length === 0) continue;
+          cloud.revision = Array.isArray(data) && data[0] ? Number(data[0].revision) || (rev + 1) : (rev + 1);
+          lastMerged = Array.isArray(data) && data[0] && data[0].state ? SH.mergeStates(merged, data[0].state) : merged;
+        } else {
+          const data = await cloudRequest('POST', '/rest/v1/shike_sync_state', { user_id: uid, state: merged, revision: 1 }, { Prefer: 'return=representation' });
+          if (Array.isArray(data) && data.length === 0) continue;
+          cloud.revision = Array.isArray(data) && data[0] ? Number(data[0].revision) || 1 : 1;
+          lastMerged = Array.isArray(data) && data[0] && data[0].state ? SH.mergeStates(merged, data[0].state) : merged;
+        }
+        saved = true;
+      }
+      if (!saved || !lastMerged) {
+        const err = new Error('云端记录未能写入。请重试；若持续失败，请确认 Supabase 已执行 supabase/schema.sql 且 RLS 策略允许当前账号读写。');
+        err.code = 'CLOUD_CONFLICT'; throw err;
+      }
+      const changedDuring = JSON.stringify(state) !== beforeSig;
+      const wasDemo = state.isDemo;
+      state = (opts.replaceLocal || wasDemo) ? lastMerged : (changedDuring ? SH.mergeStates(state, lastMerged) : lastMerged);
+      state.onboarded = true; state.isDemo = false;
+      SH.setState(state); SH.saveState();
+      lastSyncSnapshot = JSON.stringify(state); lastSyncWasDemo = false;
+      cloud.lastSyncAt = Date.now(); cloud.lastUserId = uid; cloud.error = '';
+      saveCloudMeta();
+      if (wasDemo || opts.replaceLocal) {
+        ui.dataEpoch = (ui.dataEpoch || 0) + 1;
+        clearScanState(); ui.chatDraft = ''; ui.chatSending = false;
+        ui.selectedDate = SH.todayKey(); ui.weekAnchor = SH.todayKey(); ui.workoutView = { range: 'week', anchor: SH.todayKey() };
+      }
+      if (!opts.silent || wasDemo || opts.replaceLocal) render();
+      if (!opts.silent && !opts.fromLogin) toast('已同步到云端');
+      return { ok: true };
+    } catch (e) {
+      cloud.error = (e && e.message) || '云同步失败，请稍后重试。';
+      if (e && e.code === 'AUTH_EXPIRED') { clearAuthSession(); cloud.error = '登录已过期，请重新登录账号。'; }
+      return { ok: false, error: cloud.error };
+    } finally {
+      cloudSyncInFlight = false; cloud.busy = false;
+      if (ui.tab === 'profile' && !ui.sheet) render();
+    }
+  }
+  function accountCardHTML() {
+    const authed = !!cloud.auth, configured = cloudConfigured(), email = cloudEmail();
+    let body;
+    if (authed) {
+      const line = cloud.busy ? '正在同步…' : cloud.error ? ('同步失败：' + SH.esc(cloud.error)) : ('已同步 · ' + syncTimeLabel(cloud.lastSyncAt));
+      body = '<div class="cloud-user"><span class="cloud-avatar">' + ic('cloud', 21) + '</span><div class="cloud-user-main"><strong>' + SH.esc(email) + '</strong><small>' + line + '</small></div><span class="status-pill on"><i></i>已登录</span></div>' +
+        '<div class="cloud-actions"><button type="button" class="btn-secondary" data-action="cloud-sync-now"' + (cloud.busy ? ' disabled' : '') + '>' + (cloud.busy ? '<span class="spinner small"></span> 同步中…' : ic('refresh', 16) + ' 立即同步') + '</button><button type="button" class="btn-secondary" data-action="cloud-logout"' + (cloud.busy ? ' disabled' : '') + '>退出登录</button></div>' +
+        '<p class="card-note">饮食、训练、体重、档案、目标与教练对话会保存到账号云端，并按记录时间合并多设备的修改与删除。餐食照片和 API Key 仍只留在本机，不会上传。</p>';
+    } else {
+      body = '<div class="cloud-intro"><span class="cloud-avatar soft">' + ic('cloud', 23) + '</span><span><strong>把记录保存到你的账号</strong><small>换手机或多台设备，登录同一账号即可自动合并饮食、训练与体重记录。</small></span></div>' +
+        '<button type="button" class="btn-primary btn-block" data-action="open-account">' + ic('user', 17) + ' 登录 / 注册</button>' +
+        '<p class="card-note">不登录时所有记录仍只保存在本机。云同步不包含餐食照片与 API Key；' + (configured ? '账号和数据保存在你的 Supabase 云端项目中。' : '云同步服务目前尚未配置。') + '</p>';
+    }
+    return '<section class="info-card cloud-card" id="cloudAccountCard"><div class="card-head"><div><p class="kicker">SHIKE ACCOUNT</p><h3>账号与云同步</h3></div><span class="status-pill' + (authed ? ' on' : '') + '"><i></i>' + (authed ? '已连接' : '未登录') + '</span></div>' + body + '</section>';
+  }
+  function accountSheetHTML() {
+    const isRegister = ui.authMode === 'register';
+    const configured = cloudConfigured();
+    return [
+      sheetHead(isRegister ? '注册食刻账号' : '登录食刻账号', '登录后，饮食、训练、体重、档案与教练对话会保存到你的账号，并在多台设备间合并。'),
+      '<form data-form="cloud-auth" novalidate>',
+      (!configured ? '<div class="auth-warning">' + ic('alert', 17) + '<span>云同步服务尚未配置：请在 Supabase 创建项目、执行 supabase/schema.sql，并把 Project URL 与 anon key 填入应用配置后重新构建。</span></div>' : ''),
+      '<div class="auth-tabs" role="tablist" aria-label="登录或注册"><button type="button" class="auth-tab' + (!isRegister ? ' active' : '') + '" data-action="set-auth-mode" data-mode="login">登录</button><button type="button" class="auth-tab' + (isRegister ? ' active' : '') + '" data-action="set-auth-mode" data-mode="register">注册</button></div>',
+      '<label class="form-row"><span class="field-label">邮箱</span><input class="input" id="authEmail" name="email" type="email" inputmode="email" autocomplete="email" autocapitalize="off" spellcheck="false" placeholder="you@example.com" value="' + SH.esc(ui.authDraftEmail || '') + '"></label>',
+      '<label class="form-row"><span class="field-label">密码</span><input class="input" id="authPassword" name="password" type="password" autocomplete="' + (isRegister ? 'new-password' : 'current-password') + '" placeholder="至少 6 位"></label>',
+      (isRegister ? '<label class="form-row"><span class="field-label">确认密码</span><input class="input" id="authPassword2" name="password2" type="password" autocomplete="new-password" placeholder="再输入一次密码"></label>' : ''),
+      '<p class="field-hint">' + ic('shield', 13) + (isRegister ? ' 注册后可能需要到邮箱点击确认链接，再回来登录。' : ' 登录状态保存在这台设备，用于自动同步；退出后本机记录仍保留。') + ' 账号与数据由你的 Supabase 项目保存，餐食照片与 API Key 不会上传。</p>',
+      '<div id="authStatus" class="connection-status" role="status" aria-live="polite"></div>',
+      '<p class="form-error" hidden></p>',
+      '<div class="sheet-actions"><button type="button" class="btn-secondary" data-action="close-sheet">取消</button><button type="submit" class="btn-primary">' + (isRegister ? '注册' : '登录') + '</button></div>',
+      '</form>'
+    ].join('');
+  }
+  function openAccountSheet(mode) {
+    if (mode === 'login' || mode === 'register') ui.authMode = mode;
+    ui.authBusy = false;
+    openSheet('account', accountSheetHTML());
+  }
+  function setAuthStatus(kind, message) {
+    const el = $('#authStatus'); if (!el) return;
+    el.className = 'connection-status ' + (kind || '');
+    el.innerHTML = '';
+    if (kind === 'loading') { const sp = document.createElement('span'); sp.className = 'spinner small'; el.appendChild(sp); }
+    else { const wrap = document.createElement('span'); wrap.className = 'status-icon'; wrap.innerHTML = ic(kind === 'success' ? 'check' : 'alert', 16); el.appendChild(wrap); }
+    const text = document.createElement('span'); text.textContent = message; el.appendChild(text);
+  }
+  function setAuthBusy(form, busy) {
+    const submit = form.querySelector('button[type="submit"]');
+    if (submit) { submit.disabled = busy; submit.innerHTML = busy ? '<span class="spinner small dark"></span> 请稍候…' : (ui.authMode === 'register' ? '注册' : '登录'); }
+    $$('input, button.auth-tab', form).forEach((el) => { el.disabled = busy; });
+  }
+  async function handleCloudAuth(form) {
+    if (ui.authBusy) return;
+    clearFormErrors(form);
+    const fd = new FormData(form);
+    const email = String(fd.get('email') || '').trim();
+    const password = String(fd.get('password') || '');
+    ui.authDraftEmail = email;
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { inlineFormError(form, '请填写有效的邮箱地址。'); return; }
+    if (password.length < 6) { inlineFormError(form, '密码至少需要 6 位字符。'); return; }
+    if (ui.authMode === 'register' && password !== String(fd.get('password2') || '')) { inlineFormError(form, '两次输入的密码不一致。'); return; }
+    if (!cloudConfigured()) { inlineFormError(form, '云同步服务尚未配置，暂时无法登录。'); return; }
+    ui.authBusy = true; setAuthBusy(form, true);
+    setAuthStatus('loading', ui.authMode === 'register' ? '正在创建账号…' : '正在登录…');
+    try {
+      let newSession;
+      if (ui.authMode === 'register') {
+        const result = await signUpCloud(email, password);
+        if (result.needsConfirmation) {
+          ui.authBusy = false; ui.authMode = 'login'; ui.authDraftEmail = email;
+          openAccountSheet('login'); setAuthStatus('success', '注册申请已提交。请到邮箱点击确认链接，然后回来登录。');
+          return;
+        }
+        newSession = result.session;
+      } else {
+        newSession = await signInCloud(email, password);
+      }
+      const newId = newSession.user.id;
+      const prevId = cloud.lastUserId || '';
+      let replaceLocal = false;
+      if (prevId && prevId !== newId && !state.isDemo && hasPersonalData(state)) {
+        const ok = await confirmDialog({ title: '切换到另一个账号？', body: '本机当前记录属于另一个账号。继续登录会从云端恢复「' + email + '」的数据并覆盖本机记录；若本机还有未同步的改动，请先取消并切回原账号同步。', primaryLabel: '继续登录并覆盖本机', danger: true });
+        if (!ok) { await authLogoutToken(newSession.access_token); setAuthBusy(form, false); ui.authBusy = false; setAuthStatus('loading', '已取消切换账号。'); return; }
+        replaceLocal = true;
+      }
+      saveAuthSession(newSession);
+      cloud.lastUserId = newId; cloud.lastSyncAt = 0; cloud.error = '';
+      saveCloudMeta();
+      ui.authBusy = false; ui.authDraftEmail = '';
+      closeSheet();
+      toast('已登录，正在同步云端记录…', 'info');
+      const r = await syncCloudNow({ fromLogin: true, replaceLocal, silent: true });
+      if (r.ok) toast('云同步完成'); else toast(cloud.error || '登录成功，但云同步暂时失败', 'error');
+      render();
+    } catch (e) {
+      ui.authBusy = false;
+      const msg = (e && e.message) || '登录失败，请稍后再试。';
+      if (ui.sheet && ui.sheet.key === 'account') { setAuthBusy(form, false); setAuthStatus('error', msg); }
+      else toast(msg, 'error');
+    }
+  }
+  async function handleCloudLogout() {
+    if (!cloud.auth) return;
+    if (cloud.busy) { toast('正在同步，请稍后再退出。', 'info'); return; }
+    const email = cloudEmail();
+    let preError = '';
+    if (cloudConfigured()) { const r = await syncCloudNow({ silent: true }); if (!r.ok) preError = r.error || '未知错误'; }
+    const ok = await confirmDialog(preError
+      ? { title: '仍有修改未同步', body: '云端同步未成功：' + preError + '。退出后本机记录仍保留；下次登录同一账号会继续合并，但未同步的修改还不在云端。', primaryLabel: '仍然退出', danger: true }
+      : { title: '退出登录？', body: '云端数据会保留在 ' + email + ' 账号中；本机记录也保留。下次登录同一账号会继续合并。', primaryLabel: '退出登录' });
+    if (!ok) return;
+    if (cloudSyncTimer) { clearTimeout(cloudSyncTimer); cloudSyncTimer = null; }
+    if (cloud.auth) await authLogoutToken(cloud.auth.access_token);
+    clearAuthSession(); cloud.error = ''; cloud.lastSyncAt = 0; cloud.busy = false; saveCloudMeta();
+    render(); toast('已退出登录，本机记录仍保留');
+  }
   function autoMealType() {
     const h = new Date().getHours();
     if (h < 10) return 'breakfast';
@@ -176,7 +529,10 @@
   function switchTab(tab) {
     if (!state.onboarded) return;
     if (!['today', 'diary', 'scan', 'chat', 'profile'].includes(tab)) return;
-    if (tab === 'diary' || tab === 'today') { ui.selectedDate = SH.todayKey(); ui.weekAnchor = SH.todayKey(); }
+    if (tab === 'diary' || tab === 'today') {
+      ui.selectedDate = SH.todayKey(); ui.weekAnchor = SH.todayKey();
+      if (tab === 'today') { ui.workoutView.anchor = SH.todayKey(); ui.showAllWorkouts = false; }
+    }
     ui.tab = tab;
     window.scrollTo(0, 0);
     render();
@@ -311,6 +667,7 @@
       '<button type="button" class="quick-tile quick-primary" data-action="quick-scan"><span class="quick-icon">' + ic('camera', 21) + '</span><span><strong>AI 识餐</strong><small>拍一张，拆解这一餐</small></span><span class="quick-arrow">' + ic('arrowUpRight', 17) + '</span></button>',
       '<button type="button" class="quick-tile quick-workout" data-action="quick-workout"><span class="quick-icon">' + ic('dumbbell', 21) + '</span><span><strong>记运动</strong><small>今天已消耗 ' + SH.fmtInt(burn) + ' kcal</small></span></button>',
       '</div>',
+      homeWorkoutSectionHTML(),
       '<section class="section meals-section"><div class="section-head"><div><p class="kicker">TODAY\'S PLATE</p><h2>今日餐盘</h2></div>',
       '<button type="button" class="link-arrow" data-action="go-diary">全部记录 ' + ic('arrowRight', 15) + '</button></div>',
       (meals.length ? '<div class="meal-list">' + meals.map(mealCardHTML).join('') + '</div>' : emptyTodayHTML()),
@@ -406,7 +763,7 @@
     ui.scan.reqToken++;
     stopScanLoading();
     ui.scan.mode = 'idle'; ui.scan.mealType = autoMealType(); ui.scan.note = ''; ui.scan.preview = null; ui.scan.imageUrl = null;
-    ui.scan.photoIsSample = false; ui.scan.isExample = false; ui.scan.result = null; ui.scan.error = null; ui.scan.loadingStage = 0; ui.scan.loadingHint = '';
+    ui.scan.photoIsSample = false; ui.scan.isExample = false; ui.scan.origin = 'photo'; ui.scan.sourceText = ''; ui.scan.result = null; ui.scan.error = null; ui.scan.loadingStage = 0; ui.scan.loadingHint = '';
     if (ui.tab === 'scan') { if (scrollTop) window.scrollTo(0, 0); render(); }
   }
   function scanTopbarHTML(label, action) {
@@ -443,13 +800,14 @@
       '<header class="page-head scan-head"><div><p class="kicker">AI FOOD SCAN</p><h1>识餐</h1></div><span class="scan-head-badge">' + ic('sparkles', 16) + '</span></header>',
       '<section class="scan-intro-card">',
       scanPlateArtHTML(),
-      '<div class="scan-intro-copy"><h2>这一餐，拍给我看看</h2><p>认出每一种食物，逐项估重，拆解热量与三大营养素。</p></div>',
+      '<div class="scan-intro-copy"><h2>这一餐，交给我整理</h2><p>拍一张照片，或粘贴其他 AI 的识图结果；食刻逐项拆解热量与营养。</p></div>',
       '<button type="button" class="btn-primary btn-block btn-lg" data-action="choose-photo">' + ic('camera', 21) + ' 拍照或选择照片</button>',
+      '<button type="button" class="btn-secondary btn-block scan-paste-btn" data-action="open-paste-ai">' + ic('edit', 18) + ' 粘贴 AI 识图结果</button>',
       '<p class="scan-caption">光线充足、从斜上方拍全餐盘，估算会更准。</p>',
       '</section>',
       (api.configured ? modelStripHTML() : configBannerHTML()),
       (state.isDemo ? '<button type="button" class="sample-link" data-action="try-example-scan"><span class="sample-link-icon">' + ic('bowl', 19) + '</span><span><strong>没有合适的照片？</strong><small>看看一份中式家常套餐的识别示例</small></span>' + ic('chevronRight', 17) + '</button>' : ''),
-      '<section class="scan-how"><div class="section-head"><h3>从照片到餐盘，只要三步</h3></div><div class="scan-steps">',
+      '<section class="scan-how"><div class="section-head"><h3>从照片或文字到餐盘，只要三步</h3></div><div class="scan-steps">',
       '<div class="scan-step"><span class="step-num">01</span><span class="step-icon">' + ic('camera', 19) + '</span><strong>拍照</strong><small>拍全餐盘与配菜</small></div>',
       '<span class="step-arrow">' + ic('chevronRight', 15) + '</span>',
       '<div class="scan-step"><span class="step-num">02</span><span class="step-icon">' + ic('sparkles', 19) + '</span><strong>拆解</strong><small>逐项估重与营养</small></div>',
@@ -513,14 +871,21 @@
   }
   function scanResultHTML() {
     const s = ui.scan, res = s.result, type = SH.MEAL_TYPES[s.mealType] || SH.MEAL_TYPES.dinner;
+    const isTextImport = s.origin === 'text' || !s.preview;
     const total = SH.draftTotals(res.items);
     const selectedCount = res.items.filter((it) => it.selected !== false).length;
     const hadAny = total.count > 0;
+    const summaryLine = type.label + ' · ' + (hadAny ? (total.grams > 0 ? '约 ' + SH.fmtInt(total.grams) + ' g · ' : '') + selectedCount + ' 种食物' : '未选择食物');
+    const resultHeader = isTextImport
+      ? '<div class="result-import-card"><span class="result-import-icon">' + ic('edit', 24) + '</span>' +
+        '<div class="result-import-copy"><span class="kicker">来自粘贴的 AI 识图结果</span><h2>' + SH.esc(res.mealName) + '</h2><p>' + (hadAny ? selectedCount + ' 种食物 · 已整理为可调整的食物清单' : '未选择食物') + '</p></div>' +
+        '<button type="button" class="result-import-refresh" data-action="open-paste-ai" aria-label="重新粘贴 AI 识图结果">' + ic('refresh', 18) + '</button></div>'
+      : '<div class="result-photo"><img src="' + SH.esc(s.preview) + '" alt="' + SH.esc(res.mealName) + ' 的餐食照片"><span class="result-photo-shade"></span>' +
+        '<div class="result-photo-copy"><span>' + summaryLine + '</span><h2>' + SH.esc(res.mealName) + '</h2></div>' +
+        '<button type="button" class="photo-change" data-action="choose-photo" aria-label="更换餐食照片">' + ic('camera', 18) + '</button></div>';
     return [
-      '<div class="scan-topbar"><button type="button" class="back-link" data-action="reset-scan">' + ic('arrowLeft', 16) + ' 重新识餐</button><span class="ai-pill">' + ic('sparkles', 14) + (s.isExample ? ' 示例结果 · 可体验' : ' AI 估算 · 可调整') + '</span></div>',
-      '<div class="result-photo"><img src="' + SH.esc(s.preview) + '" alt="' + SH.esc(res.mealName) + ' 的餐食照片"><span class="result-photo-shade"></span>',
-      '<div class="result-photo-copy"><span>' + type.label + ' · ' + (hadAny ? (total.grams > 0 ? '约 ' + SH.fmtInt(total.grams) + ' g · ' : '') + selectedCount + ' 种食物' : '未选择食物') + '</span><h2>' + SH.esc(res.mealName) + '</h2></div>',
-      '<button type="button" class="photo-change" data-action="choose-photo" aria-label="更换餐食照片">' + ic('camera', 18) + '</button></div>',
+      '<div class="scan-topbar"><button type="button" class="back-link" data-action="reset-scan">' + ic('arrowLeft', 16) + (isTextImport ? ' 返回识餐' : ' 重新识餐') + '</button><span class="ai-pill">' + ic(isTextImport ? 'edit' : 'sparkles', 14) + (s.isExample ? ' 示例结果 · 可体验' : isTextImport ? ' 文字整理 · 可调整' : ' AI 估算 · 可调整') + '</span></div>',
+      resultHeader,
       '<section class="result-summary" aria-label="AI 估算的营养汇总">',
       '<div class="result-energy-row"><div class="result-energy"><p class="kicker">这一餐约</p><div class="result-kcal"><strong>' + SH.fmtKcal(total.calories) + '</strong><span>kcal</span></div></div>',
       '<div class="result-range-box"><span>估算区间</span><strong>' + SH.fmtKcalRange(total.caloriesMin, total.caloriesMax) + '</strong><small>按所选食物的中位值合计</small></div></div>',
@@ -530,7 +895,7 @@
       '<div class="section-head food-list-head"><div><h2>食物清单</h2><p class="food-list-sub">' + res.items.length + ' 项中已选 ' + selectedCount + ' 项 · 点击勾选增减</p></div><span class="swipe-hint">按中位值计入</span></div>',
       (res.items.length ? '<div class="scan-items">' + res.items.map(scanItemRowHTML).join('') + '</div>' : ''),
       (res.tip ? '<div class="tip-card"><span class="tip-mark">' + ic('leaf', 18) + '</span><div><span class="kicker">食刻小贴士</span><p>' + SH.esc(res.tip) + '</p></div></div>' : ''),
-      '<p class="scan-disclaimer">' + ic('info', 14) + ' 数值由 AI 按图片估算，实际会受份量、用油和食材影响。点每一项的「调整」可修改估重、热量与营养。</p>',
+      '<p class="scan-disclaimer">' + ic('info', 14) + (isTextImport ? ' 数值由 AI 根据你粘贴的文字整理；原文没有的单项营养为估算，实际会受份量、用油和食材影响。点每一项的「调整」可修改估重、热量与营养。' : ' 数值由 AI 按图片估算，实际会受份量、用油和食材影响。点每一项的「调整」可修改估重、热量与营养。') + '</p>',
       '<button type="button" class="btn-primary btn-block btn-lg save-scan-btn" data-action="save-scan"' + (selectedCount === 0 ? ' disabled' : '') + '>' + ic('check', 19) + ' 保存到' + type.label + ' · ' + (selectedCount || 0) + ' 项</button>',
       '<p class="save-hint">保存后仍可在「饮食」中继续添加、调整或移除食物。</p>'
     ].join('');
@@ -691,15 +1056,91 @@
       '<span class="workout-main"><strong>' + t.label + '</strong><small>' + SH.relativeDayLabel(w.date) + ' · ' + w.minutes + ' 分钟' + (w.note ? ' · ' + SH.esc(w.note) : '') + '</small></span>' +
       '<span class="workout-kcal"><strong>' + SH.fmtInt(w.calories) + '</strong><small>kcal</small></span></button>';
   }
-  function workoutsCardHTML() {
-    const list = state.workouts.slice().sort((a, b) => b.date.localeCompare(a.date) || (b.time || '').localeCompare(a.time || '') || (b.createdAt || 0) - (a.createdAt || 0));
-    const shown = ui.showAllWorkouts ? list : list.slice(0, 3);
-    return '<section class="info-card workouts-card"><div class="card-head"><div><p class="kicker">TRAINING LOG</p><h3>训练记录</h3></div>' +
-      '<button type="button" class="pill-btn ghost" data-action="open-workout">' + ic('plus', 14) + ' 记录运动</button></div>' +
-      (list.length ? '<div class="workout-list">' + shown.map(workoutRowHTML).join('') + '</div>' +
-        (list.length > 3 ? '<button type="button" class="more-link" data-action="toggle-workouts">' + (ui.showAllWorkouts ? '收起记录' : '查看全部 ' + list.length + ' 条') + ' ' + ic(ui.showAllWorkouts ? 'chevronUp' : 'chevronDown', 14) + '</button>' : '') +
-        '<p class="card-note">点任意一条训练可删除并重新记录。</p>'
-        : '<div class="mini-empty"><span>' + ic('dumbbell', 26) + '</span><p>还没有训练记录。哪怕只是散步 20 分钟，也值得记下来。</p></div>') + '</section>';
+  function shiftWorkoutAnchor(anchor, range, dir) {
+    if (range === 'week') return SH.addDays(anchor, 7 * dir);
+    if (range === 'month') {
+      const d = SH.parseDateKey(anchor);
+      return SH.dateKey(new Date(d.getFullYear(), d.getMonth() + dir, 1));
+    }
+    return SH.addDays(anchor, dir);
+  }
+  function workoutRangeDetails() {
+    const range = ['day', 'week', 'month'].includes(ui.workoutView.range) ? ui.workoutView.range : 'week';
+    const today = SH.todayKey();
+    const anchor = SH.isDateKey(ui.workoutView.anchor) ? ui.workoutView.anchor : today;
+    let start, end, label, currentLabel, chartTitle, chartHint, buckets = [], periodWord;
+    if (range === 'day') {
+      start = end = anchor; periodWord = '日';
+      const d = SH.parseDateKey(anchor);
+      label = SH.dateFullLabel(anchor) + (anchor === today ? ' · 今天' : '');
+      currentLabel = '今天'; chartTitle = '当天分时段消耗'; chartHint = 'kcal · 每 4 小时';
+      buckets = [0, 4, 8, 12, 16, 20].map((h) => {
+        const hs = SH.pad2(h), he = h === 20 ? '24' : SH.pad2(h + 4);
+        const ws = state.workouts.filter((w) => w.date === anchor && Number(String(w.time).slice(0, 2)) >= h && Number(String(w.time).slice(0, 2)) < h + 4);
+        return { label: hs + '–' + he, name: hs + '–' + he + ' 点', value: ws.reduce((s, w) => s + (Number(w.calories) || 0), 0), count: ws.length };
+      });
+    } else if (range === 'week') {
+      start = SH.startOfWeek(anchor); end = SH.addDays(start, 6); periodWord = '周';
+      const sy = SH.parseDateKey(start).getFullYear(), ey = SH.parseDateKey(end).getFullYear();
+      label = sy !== ey ? SH.dateLabel(start, true) + ' – ' + SH.dateLabel(end, true) : SH.dateLabel(start, false) + ' – ' + SH.dateLabel(end, false);
+      currentLabel = '本周'; chartTitle = '本周每日消耗'; chartHint = 'kcal · 周一至周日';
+      const labels = ['一', '二', '三', '四', '五', '六', '日'];
+      buckets = SH.weekDates(anchor).map((d, i) => {
+        const ws = state.workouts.filter((w) => w.date === d);
+        return { label: labels[i], name: SH.dateFullLabel(d), value: ws.reduce((s, w) => s + (Number(w.calories) || 0), 0), count: ws.length, isToday: d === today };
+      });
+    } else {
+      const d = SH.parseDateKey(anchor), y = d.getFullYear(), m = d.getMonth();
+      const last = new Date(y, m + 1, 0); const dim = last.getDate();
+      start = SH.dateKey(new Date(y, m, 1)); end = SH.dateKey(last); periodWord = '月';
+      label = y + '年' + (m + 1) + '月'; currentLabel = '本月'; chartTitle = '本月每周消耗'; chartHint = 'kcal · 按日期分段';
+      const spans = [[1, 7], [8, 14], [15, 21], [22, 28], [29, dim]].filter((p) => p[0] <= dim);
+      buckets = spans.map(([a, b]) => {
+        const ws = state.workouts.filter((w) => {
+          if (w.date < start || w.date > end) return false;
+          const day = Number(w.date.slice(8, 10));
+          return day >= a && day <= b;
+        });
+        return { label: a + '–' + b, name: (m + 1) + '月' + a + '日至' + b + '日', value: ws.reduce((s, w) => s + (Number(w.calories) || 0), 0), count: ws.length, isToday: today.slice(0, 7) === anchor.slice(0, 7) && Number(today.slice(8, 10)) >= a && Number(today.slice(8, 10)) <= b };
+      });
+    }
+    const workouts = state.workouts.filter((w) => w.date >= start && w.date <= end)
+      .slice().sort((a, b) => b.date.localeCompare(a.date) || (b.time || '').localeCompare(a.time || '') || (b.createdAt || 0) - (a.createdAt || 0));
+    const totals = { count: workouts.length, minutes: workouts.reduce((s, w) => s + (Number(w.minutes) || 0), 0), calories: workouts.reduce((s, w) => s + (Number(w.calories) || 0), 0) };
+    const max = Math.max.apply(null, buckets.map((b) => b.value).concat([0]));
+    buckets.forEach((b) => { b.height = max > 0 && b.value > 0 ? Math.max(8, Math.round(b.value / max * 100)) : 0; });
+    const isCurrent = range === 'day' ? anchor === today : range === 'week' ? SH.startOfWeek(today) === start : anchor.slice(0, 7) === today.slice(0, 7);
+    return { range, anchor, start, end, label, currentLabel, chartTitle, chartHint, periodWord, buckets, workouts, totals, isCurrent, canNext: end < today };
+  }
+  function workoutChartHTML(v) {
+    const bars = v.buckets.map((b) => '<div class="workout-bar-col" title="' + SH.esc(b.name + ' · ' + b.count + ' 次 · ' + SH.fmtInt(b.value) + ' kcal') + '">' +
+      '<span class="workout-bar-num">' + (b.value > 0 ? SH.fmtInt(b.value) : '') + '</span>' +
+      '<div class="workout-bar-track"><span class="workout-bar-fill' + (b.value > 0 ? '' : ' is-zero') + (b.isToday ? ' is-today' : '') + '" style="height:' + b.height + '%"></span></div>' +
+      '<span class="workout-bar-label' + (b.isToday ? ' is-today' : '') + '">' + SH.esc(b.label) + '</span></div>').join('');
+    const aria = v.label + '，共 ' + v.totals.count + ' 次运动，消耗 ' + SH.fmtInt(v.totals.calories) + ' 千卡';
+    return '<div class="workout-chart-box"><div class="workout-chart-head"><span>' + SH.esc(v.chartTitle) + '</span><small>' + SH.esc(v.chartHint) + '</small></div>' +
+      '<div class="workout-bars" role="img" aria-label="' + SH.esc(aria) + '">' + bars + '</div></div>';
+  }
+  function homeWorkoutSectionHTML() {
+    const v = workoutRangeDetails();
+    const shown = ui.showAllWorkouts ? v.workouts : v.workouts.slice(0, 3);
+    const tabs = [['day', '日'], ['week', '周'], ['month', '月']].map(([r, l]) => '<button type="button" class="workout-tab' + (v.range === r ? ' active' : '') + '" data-action="set-workout-range" data-range="' + r + '" aria-pressed="' + (v.range === r) + '">' + l + '</button>').join('');
+    const stats = '<div class="workout-stats"><div class="workout-stat"><span>训练次数</span><strong>' + SH.fmtInt(v.totals.count) + '<small>次</small></strong></div>' +
+      '<div class="workout-stat"><span>运动时长</span><strong>' + SH.fmtInt(v.totals.minutes) + '<small>分钟</small></strong></div>' +
+      '<div class="workout-stat"><span>运动消耗</span><strong>' + SH.fmtInt(v.totals.calories) + '<small>kcal</small></strong></div></div>';
+    const emptyText = v.range === 'day' ? '这一天' : v.range === 'week' ? '这一周' : '这个月';
+    const list = v.workouts.length
+      ? '<div class="workout-list home-workout-list">' + shown.map(workoutRowHTML).join('') + '</div>' +
+        (v.workouts.length > 3 ? '<button type="button" class="more-link" data-action="toggle-workouts">' + (ui.showAllWorkouts ? '收起记录' : '查看全部 ' + v.workouts.length + ' 条') + ' ' + ic(ui.showAllWorkouts ? 'chevronUp' : 'chevronDown', 14) + '</button>' : '')
+      : '<div class="workout-empty"><span class="workout-empty-icon">' + ic('dumbbell', 22) + '</span><p>' + emptyText + '还没有训练记录。哪怕只是散步 20 分钟，也值得记下来。</p><button type="button" class="pill-btn" data-action="open-workout">' + ic('plus', 13) + ' 记一次运动</button></div>';
+    return '<section class="section home-workout-section" aria-label="运动记录"><div class="section-head home-workout-head"><div><p class="kicker">TRAINING LOG</p><h2>运动记录</h2></div>' +
+      '<button type="button" class="pill-btn ghost" data-action="open-workout">' + ic('plus', 14) + ' 记运动</button></div>' +
+      '<div class="workout-panel"><div class="workout-tabs" role="group" aria-label="运动统计周期">' + tabs + '</div>' +
+      '<div class="workout-period-nav"><button type="button" class="period-arrow" data-action="workout-prev" aria-label="上一' + v.periodWord + '">' + ic('chevronLeft', 16) + '</button>' +
+      '<span class="workout-period-label">' + SH.esc(v.label) + '</span>' + (!v.isCurrent ? '<button type="button" class="period-today-link" data-action="workout-current">回到' + v.currentLabel + '</button>' : '') +
+      '<button type="button" class="period-arrow" data-action="workout-next" aria-label="下一' + v.periodWord + '"' + (v.canNext ? '' : ' disabled') + '>' + ic('chevronRight', 16) + '</button></div>' +
+      stats + workoutChartHTML(v) + list + '</div>' +
+      '<p class="home-workout-note">' + ic('info', 12) + ' 点任意一条可删除；日 / 周 / 月消耗按所选周期的记录值汇总。</p></section>';
   }
   function profileHTML() {
     const p = state.profile;
@@ -716,7 +1157,7 @@
       bodyCardHTML(),
       weightCardHTML(),
       goalsCardHTML(),
-      workoutsCardHTML(),
+      accountCardHTML(),
       '<section class="info-card ai-card"><div class="card-head"><div><p class="kicker">AI CONNECTION</p><h3>AI 服务</h3></div><span class="status-pill' + (api.configured ? ' on' : '') + '"><i></i>' + (api.configured ? '已配置' : '未配置') + '</span></div>',
       '<div class="ai-summary"><span class="ai-icon">' + ic('sparkles', 23) + '</span><span><strong>' + (api.configured ? SH.esc(api.model) : '连接你的大模型') + '</strong><small>' + (api.configured ? SH.esc(api.baseUrl) : '填写 API Key，解锁识餐和教练对话') + '</small></span></div>',
       '<button type="button" class="btn-secondary btn-block" data-action="open-settings">' + (api.configured ? '管理 AI 服务' : '配置 AI 服务') + ' ' + ic('chevronRight', 16) + '</button>',
@@ -724,7 +1165,7 @@
       '<section class="info-card data-card"><div class="card-head"><div><p class="kicker">YOUR DATA</p><h3>数据与隐私</h3></div><span class="local-badge">' + ic('lock', 13) + ' 本地优先</span></div>',
       '<div class="data-actions"><button type="button" data-action="export-data">' + ic('download', 19) + '<span><strong>导出备份</strong><small>保存为 JSON 文件</small></span></button><button type="button" data-action="trigger-import">' + ic('upload', 18) + '<span><strong>导入备份</strong><small>恢复本地记录</small></span></button></div>',
       '<p class="card-note">备份包含饮食、训练、体重与教练对话，不包含餐食照片和 API Key。导入备份会覆盖当前记录。</p>',
-      '<button type="button" class="danger-link" data-action="clear-all">' + ic('trash', 16) + ' 清空所有本地记录</button></section>',
+      '<button type="button" class="danger-link" data-action="clear-all">' + ic('trash', 16) + (cloud.auth ? ' 清空本机与云端记录' : ' 清空所有本地记录') + '</button></section>',
       '<p class="footnote">食刻 ' + SH.APP_VERSION + ' · 好好吃饭，刚刚好。<br>营养与运动数据为 AI 估算或手动填写，仅供日常参考，不替代医生、注册营养师或教练的专业意见。</p>',
       '</div>'
     ].join('');
@@ -796,6 +1237,89 @@
       '<div class="sheet-actions"><button type="button" class="btn-secondary" data-action="close-sheet">取消</button><button type="submit" class="btn-primary">保存调整</button></div></form>'
     ].join('');
     openSheet('scan-item-edit', html);
+  }
+  function openPasteSheet() {
+    ui.pasteSession = {};
+    ui.pasteMealType = SH.MEAL_TYPES[ui.scan.mealType] ? ui.scan.mealType : autoMealType();
+    if (!ui.pasteDraft && ui.scan.origin === 'text' && ui.scan.sourceText) ui.pasteDraft = ui.scan.sourceText;
+    const configuredLine = api.configured
+      ? '文字会发送给 ' + SH.esc(providerHost()) + ' 的对话模型「' + SH.esc(api.model) + '」整理；食刻不会保存到自己的服务器。'
+      : '文字会发送给你配置的对话模型整理；食刻不会保存到自己的服务器。';
+    const html = [
+      sheetHead('粘贴 AI 识图结果', '把其他 AI 识别餐食后给出的文字粘贴进来，食刻会调用已配置的对话模型，整理成可勾选的食物、营养与热量清单。'),
+      '<form data-form="paste-ai" novalidate>',
+      '<label class="form-row"><span class="field-label">AI 识图文字 <em>必填</em><button type="button" class="inline-link" data-action="fill-paste-example">填入示例</button></span>',
+      '<textarea class="input paste-textarea" id="pasteAiText" name="aiText" rows="8" maxlength="8000" placeholder="把 AI 给出的食物、估重、热量和营养文字粘贴到这里…">' + SH.esc(ui.pasteDraft || '') + '</textarea></label>',
+      '<p class="field-hint">支持表格、列表或自然语言。原文给出的估重、热量和营养会优先保留；缺少的单项营养由 AI 按常见食材补齐。</p>',
+      '<div class="form-row"><span class="field-label">记到哪一餐</span>' + mealRadioHTML('mealType', ui.pasteMealType) + '</div>',
+      '<p class="field-hint">' + ic('shield', 13) + ' ' + configuredLine + '</p>',
+      (api.configured ? '' : configBannerHTML('先配置对话模型', '文字整理和 AI 教练共用对话模型')),
+      '<div id="pasteStatus" class="connection-status" role="status" aria-live="polite"></div>',
+      '<p class="form-error" hidden></p>',
+      '<div class="sheet-actions"><button type="button" class="btn-secondary" data-action="close-sheet">取消</button><button type="submit" class="btn-primary">' + ic('sparkles', 17) + ' AI 整理并添加</button></div>',
+      '</form>'
+    ].join('');
+    openSheet('paste-ai', html);
+  }
+  function setPasteStatus(kind, message) {
+    const el = $('#pasteStatus'); if (!el) return;
+    el.className = 'connection-status ' + (kind || '');
+    el.innerHTML = '';
+    if (kind === 'loading') { const sp = document.createElement('span'); sp.className = 'spinner small'; el.appendChild(sp); }
+    else { const wrap = document.createElement('span'); wrap.className = 'status-icon'; wrap.innerHTML = ic(kind === 'success' ? 'check' : 'alert', 16); el.appendChild(wrap); }
+    const text = document.createElement('span'); text.textContent = message; el.appendChild(text);
+  }
+  function setPasteBusy(form, busy) {
+    const submit = form.querySelector('button[type="submit"]');
+    if (submit) {
+      submit.disabled = busy;
+      submit.innerHTML = busy ? '<span class="spinner small dark"></span> AI 正在整理…' : ic('sparkles', 17) + ' AI 整理并添加';
+    }
+    const area = form.querySelector('#pasteAiText'); if (area) area.disabled = busy;
+    $$('input[type="radio"]', form).forEach((r) => { r.disabled = busy; });
+    const ex = form.querySelector('[data-action="fill-paste-example"]'); if (ex) ex.disabled = busy;
+  }
+  async function handlePasteImport(form) {
+    if (!ui.pasteSession) ui.pasteSession = {};
+    const session = ui.pasteSession;
+    clearFormErrors(form);
+    const fd = new FormData(form);
+    const raw = String(fd.get('aiText') == null ? '' : fd.get('aiText')).trim();
+    ui.pasteDraft = raw;
+    if (!raw) { inlineFormError(form, '请先粘贴一段 AI 识图的文字结果。'); return; }
+    if (raw.length > 8000) { inlineFormError(form, '粘贴的文字太长了，请控制在 8000 字以内。'); return; }
+    if (!api.configured) { inlineFormError(form, '还没有配置 AI 服务，请先填写 API Key 和对话模型。'); return; }
+    if (!api.model) { inlineFormError(form, '请先在 AI 设置里填写对话模型。'); return; }
+    ui.pasteMealType = SH.MEAL_TYPES[String(fd.get('mealType'))] ? String(fd.get('mealType')) : autoMealType();
+    const isActive = () => ui.pasteSession === session && ui.sheet && ui.sheet.key === 'paste-ai';
+    setPasteBusy(form, true);
+    setPasteStatus('loading', 'AI 正在理解食物、份量与营养…');
+    try {
+      const parsed = await requestFoodJson({
+        kind: 'chat', model: api.model, mode: 'text',
+        buildBody: (attempt) => SH.buildTextImportRequest(api.model, raw, attempt),
+        isCancelled: () => !isActive(),
+        onRetry: (hint) => { if (isActive()) setPasteStatus('loading', hint); }
+      });
+      if (!isActive()) return;
+      if (!parsed.isFood || !parsed.items || !parsed.items.length) {
+        setPasteBusy(form, false);
+        setPasteStatus('error', parsed.reason || '没有从文字里读到可添加的食物，请检查粘贴内容或换一段文字。');
+        return;
+      }
+      ui.scan.reqToken++; stopScanLoading();
+      ui.scan.mode = 'result'; ui.scan.origin = 'text'; ui.scan.preview = null; ui.scan.imageUrl = null;
+      ui.scan.photoIsSample = false; ui.scan.isExample = false; ui.scan.result = parsed; ui.scan.error = null;
+      ui.scan.note = ''; ui.scan.mealType = ui.pasteMealType; ui.scan.sourceText = raw;
+      ui.scan.loadingStage = 0; ui.scan.loadingHint = '';
+      ui.pasteDraft = '';
+      closeSheet(); ui.tab = 'scan'; window.scrollTo(0, 0); render();
+      toast('已从文字中整理出 ' + parsed.items.length + ' 种食物，可勾选后保存');
+    } catch (e) {
+      if (!isActive()) return;
+      setPasteBusy(form, false);
+      setPasteStatus('error', (e && e.message) || '整理失败，请稍后再试。');
+    }
   }
   function openMealDetail(mealId) {
     const meal = state.meals.find((m) => m.id === mealId);
@@ -940,7 +1464,7 @@
     ui.scan.reqToken++;
     stopScanLoading();
     ui.scan.mode = 'idle'; ui.scan.mealType = autoMealType(); ui.scan.note = ''; ui.scan.preview = null; ui.scan.imageUrl = null;
-    ui.scan.photoIsSample = false; ui.scan.isExample = false; ui.scan.result = null; ui.scan.error = null; ui.scan.loadingStage = 0; ui.scan.loadingHint = '';
+    ui.scan.photoIsSample = false; ui.scan.isExample = false; ui.scan.origin = 'photo'; ui.scan.sourceText = ''; ui.scan.result = null; ui.scan.error = null; ui.scan.loadingStage = 0; ui.scan.loadingHint = '';
   }
   async function resetToEmptyState() {
     ui.dataEpoch = (ui.dataEpoch || 0) + 1;
@@ -949,6 +1473,7 @@
     await SH.idbClearImages();
     imageCache.clear();
     ui.selectedDate = SH.todayKey(); ui.weekAnchor = SH.todayKey();
+    ui.workoutView = { range: 'week', anchor: SH.todayKey() };
     ui.showAllWorkouts = false; ui.chatDraft = ''; ui.chatSending = false;
   }
   async function guardDemo() {
@@ -997,7 +1522,7 @@
       ui.scan.reqToken++;
       stopScanLoading();
       ui.tab = 'scan';
-      ui.scan.mode = 'ready'; ui.scan.preview = dataUrl; ui.scan.imageUrl = null; ui.scan.photoIsSample = false; ui.scan.isExample = false;
+      ui.scan.mode = 'ready'; ui.scan.preview = dataUrl; ui.scan.imageUrl = null; ui.scan.photoIsSample = false; ui.scan.isExample = false; ui.scan.origin = 'photo'; ui.scan.sourceText = '';
       ui.scan.result = null; ui.scan.error = null; ui.scan.note = ''; ui.scan.loadingStage = 0; ui.scan.loadingHint = '';
       if (!SH.MEAL_TYPES[ui.scan.mealType]) ui.scan.mealType = autoMealType();
       window.scrollTo(0, 0);
@@ -1008,7 +1533,7 @@
     if (!state.isDemo) return;
     ui.scan.reqToken++;
     stopScanLoading();
-    ui.scan.mode = 'result'; ui.scan.preview = 'assets/sample/scan.webp'; ui.scan.imageUrl = 'assets/sample/scan.webp'; ui.scan.photoIsSample = true; ui.scan.isExample = true;
+    ui.scan.mode = 'result'; ui.scan.preview = 'assets/sample/scan.webp'; ui.scan.imageUrl = 'assets/sample/scan.webp'; ui.scan.photoIsSample = true; ui.scan.isExample = true; ui.scan.origin = 'photo'; ui.scan.sourceText = '';
     ui.scan.result = SH.makeSampleScanResult(); ui.scan.error = null; ui.scan.note = ''; ui.scan.mealType = SH.MEAL_TYPES[ui.scan.mealType] ? ui.scan.mealType : autoMealType();
     window.scrollTo(0, 0); render();
   }
@@ -1026,42 +1551,61 @@
     } catch (e) { /* ignore malformed URL, validation handles it elsewhere */ }
     return /deepseek/i.test(String(model || ''));
   }
-  function visionFailureMessage(err, info) {
+  function foodJsonFailureMessage(err, info, mode) {
     const code = (err && err.code) || '';
+    const textMode = mode === 'text';
     if (info && info.finishReason === 'length') {
-      return '模型输出被截断，没有生成完整的 JSON。已自动增大输出预算重试仍未完成：可能是深度思考占用了额度，或一次识别的食物太多。请再试一次，或改用非思考模型（DeepSeek 官方 API 请使用 deepseek-flash）。';
+      return textMode
+        ? '模型输出被截断，没有生成完整的 JSON。已自动增大输出预算重试仍未完成：可能是粘贴的文字较长，或深度思考占用了额度。请再试一次，或把粘贴的文字缩短一些。'
+        : '模型输出被截断，没有生成完整的 JSON。已自动增大输出预算重试仍未完成：可能是深度思考占用了额度，或一次识别的食物太多。请再试一次，或改用非思考模型（DeepSeek 官方 API 请使用 deepseek-flash）。';
     }
     if (!info || !info.content) {
       if (info && info.reasoning) {
-        return '模型只返回了思考过程，没有给出最终 JSON。已自动重试；请确认识图模型支持图片与 JSON 输出（DeepSeek 官方 API 请填写 deepseek-flash）。';
+        return textMode
+          ? '模型只返回了思考过程，没有给出最终 JSON。已自动重试；请确认对话模型支持 JSON 输出（DeepSeek 官方 API 请填写 deepseek-flash）。'
+          : '模型只返回了思考过程，没有给出最终 JSON。已自动重试；请确认识图模型支持图片与 JSON 输出（DeepSeek 官方 API 请填写 deepseek-flash）。';
       }
-      return '模型返回了空内容。已自动重试；可能是识图模型不支持图片输入，或 JSON 输出被服务端过滤了。请检查模型名称后重试。';
+      return textMode
+        ? '模型返回了空内容。已自动重试；可能是对话模型不支持 JSON 输出，或服务端过滤了内容。请检查对话模型后重试。'
+        : '模型返回了空内容。已自动重试；可能是识图模型不支持图片输入，或 JSON 输出被服务端过滤了。请检查模型名称后重试。';
     }
-    if (code === 'NOT_AI_JSON') return '模型返回了普通文字，而不是 JSON。已自动重试；请确认使用支持图片输入与 JSON 输出的识图模型（DeepSeek 官方 API 请填写 deepseek-flash）。';
-    if (code === 'INCOMPLETE_AI_JSON') return '模型返回的 JSON 被截断了，不完整。已自动重试；请再试一次，或减少一次识别的菜品种类。';
-    if (code === 'INVALID_AI_RESULT') return '模型返回了 JSON，但里面没有可用的营养数值。请再试一次，或换一个支持结构化输出的视觉模型。';
-    return '模型返回了内容，但其中没有可解析的 JSON 结果（或结构不符合要求）。已自动重试仍未成功，请再试一次或更换识图模型。';
+    if (code === 'NOT_AI_JSON') {
+      return textMode
+        ? '模型返回了普通文字，而不是 JSON。已自动重试；请确认对话模型支持 JSON 输出（DeepSeek 官方 API 请填写 deepseek-flash）。'
+        : '模型返回了普通文字，而不是 JSON。已自动重试；请确认使用支持图片输入与 JSON 输出的识图模型（DeepSeek 官方 API 请填写 deepseek-flash）。';
+    }
+    if (code === 'INCOMPLETE_AI_JSON') {
+      return textMode
+        ? '模型返回的 JSON 被截断了，不完整。已自动重试；请再试一次，或把粘贴的文字缩短一些。'
+        : '模型返回的 JSON 被截断了，不完整。已自动重试；请再试一次，或减少一次识别的菜品种类。';
+    }
+    if (code === 'INVALID_AI_RESULT') return '模型返回了 JSON，但里面没有可用的营养数值。请再试一次，或换一个支持结构化输出的模型。';
+    return textMode
+      ? '模型返回了内容，但其中没有可解析的 JSON 结果（或结构不符合要求）。已自动重试仍未成功，请再试一次或更换对话模型。'
+      : '模型返回了内容，但其中没有可解析的 JSON 结果（或结构不符合要求）。已自动重试仍未成功，请再试一次或更换识图模型。';
   }
 
   /**
+   * Shared structured-output runner for photo recognition and pasted AI text.
    * DeepSeek defaults to thinking mode and consumes max_tokens with reasoning.
-   * Other compatible providers may reject those optional fields. Try the
+   * Other compatible providers may reject optional JSON/thinking fields. Try the
    * recommended JSON-mode request first, then progressively safer variants.
    */
-  async function requestVisionParsed(model, preview, note, token) {
-    const deepSeek = isDeepSeekModel(model);
+  async function requestFoodJson(opts) {
+    const deepSeek = isDeepSeekModel(opts.model);
+    const cancelled = typeof opts.isCancelled === 'function' ? opts.isCancelled : () => false;
     let attempt = { jsonMode: true, disableThinking: deepSeek, maxTokens: 4096 };
     let lastErr = null, lastInfo = null, lastHttp = null;
     for (let i = 0; i < 3; i++) {
-      if (token !== ui.scan.reqToken) throw SH.appError('操作已取消。', 'CANCELLED');
-      if (i > 0) {
-        ui.scan.loadingHint = lastHttp && [400, 422].includes(Number(lastHttp.status)) ? '当前模型不接受部分参数，正在切换兼容模式重试…' : '模型返回格式不完整，正在自动重试…';
-        ui.scan.loadingStage = 0;
-        updateScanLoadingUI();
+      if (cancelled()) throw SH.appError('操作已取消。', 'CANCELLED');
+      if (i > 0 && typeof opts.onRetry === 'function') {
+        const hint = lastHttp && [400, 422].includes(Number(lastHttp.status))
+          ? '当前模型不接受部分参数，正在切换兼容模式重试…'
+          : (lastInfo && lastInfo.finishReason === 'length' ? '输出被截断，正在增加输出预算重试…' : '模型返回格式不完整，正在自动重试…');
+        opts.onRetry(hint, lastHttp, lastInfo);
       }
-      const body = SH.buildVisionRequest(model, preview, note, attempt);
-      const res = await Nutri.aiRequest('vision', JSON.stringify(body));
-      if (token !== ui.scan.reqToken) throw SH.appError('操作已取消。', 'CANCELLED');
+      const res = await Nutri.aiRequest(opts.kind, JSON.stringify(opts.buildBody(attempt)));
+      if (cancelled()) throw SH.appError('操作已取消。', 'CANCELLED');
       lastHttp = res || null;
       if (!res || !res.ok) {
         const status = Number(res && res.status) || 0;
@@ -1100,7 +1644,15 @@
       lastErr = parseError || SH.appError('模型没有返回可用的 JSON 结果。', 'EMPTY_RESPONSE');
       if (i < 2) attempt = { jsonMode: false, disableThinking: deepSeek, maxTokens: i === 0 ? 4096 : 8192 };
     }
-    throw SH.appError(visionFailureMessage(lastErr, lastInfo), (lastErr && lastErr.code) || 'INVALID_AI_JSON');
+    throw SH.appError(foodJsonFailureMessage(lastErr, lastInfo, opts.mode), (lastErr && lastErr.code) || 'INVALID_AI_JSON');
+  }
+  function requestVisionParsed(model, preview, note, token) {
+    return requestFoodJson({
+      kind: 'vision', model, mode: 'vision',
+      buildBody: (attempt) => SH.buildVisionRequest(model, preview, note, attempt),
+      isCancelled: () => token !== ui.scan.reqToken,
+      onRetry: (hint) => { ui.scan.loadingHint = hint; ui.scan.loadingStage = 0; updateScanLoadingUI(); }
+    });
   }
   async function startRecognition() {
     if (ui.scan.mode === 'loading') return;
@@ -1291,6 +1843,8 @@
   }
   async function handleForm(formName, form) {
     if (formName === 'chat') { await sendChatMessage(); return; }
+    if (formName === 'paste-ai') { await handlePasteImport(form); return; }
+    if (formName === 'cloud-auth') { await handleCloudAuth(form); return; }
     clearFormErrors(form);
     const fd = new FormData(form);
     if (formName === 'item' || formName === 'scan-item-edit') {
@@ -1352,7 +1906,9 @@
       if (!(await guardDemo())) return;
       const workout = SH.normalizeWorkout({ id: SH.uid('workout'), date, time: SH.nowTime(), type, minutes: Math.round(minutes), calories: Math.round(calories), note: SH.cleanText(fd.get('note'), 60), createdAt: Date.now() });
       if (!workout) { inlineFormError(form, '训练记录格式有误，请检查后再保存。'); return; }
-      state.workouts.push(workout); saveState(); closeSheet(); render();
+      state.workouts.push(workout); saveState();
+      ui.workoutView.anchor = date; ui.showAllWorkouts = false;
+      closeSheet(); render();
       toast('已记录' + t.label + ' · 消耗 ' + SH.fmtInt(workout.calories) + ' kcal');
       return;
     }
@@ -1524,19 +2080,21 @@
       await SH.idbClearImages(); imageCache.clear();
       clearScanState(); ui.chatDraft = ''; ui.chatSending = false;
       ui.selectedDate = SH.todayKey(); ui.weekAnchor = SH.todayKey(); ui.tab = 'today'; ui.showAllWorkouts = false;
+      ui.workoutView = { range: 'week', anchor: SH.todayKey() };
       closeSheet(); window.scrollTo(0, 0); render(); toast('备份已导入');
     } catch (e) { toast(e.message || '无法读取这个备份文件。', 'error'); }
   }
   async function clearAllData(clearLabel) {
     const ok = await confirmDialog({
-      title: clearLabel || '清空所有本地记录？',
-      body: '饮食、训练、体重、身体档案、营养目标与教练对话都会被删除，且无法恢复。已保存的 API 设置不会改变。',
+      title: clearLabel || (cloud.auth ? '清空本机与云端记录？' : '清空所有本地记录？'),
+      body: '饮食、训练、体重、身体档案、营养目标与教练对话都会被删除，且无法恢复。已保存的 API 设置不会改变。' +
+        (cloud.auth ? ' 你当前已登录，清空会同步删除该账号的云端记录（需要联网同步完成）。' : ''),
       primaryLabel: '清空记录', danger: true
     });
     if (!ok) return;
     await resetToEmptyState();
     clearScanState(); ui.tab = 'today'; closeSheet(); window.scrollTo(0, 0); render();
-    toast(clearLabel === '清空示例数据？' ? '示例已清空，开始记录你的日常吧' : '本地记录已清空');
+    toast(clearLabel === '清空示例数据？' ? '示例已清空，开始记录你的日常吧' : cloud.auth ? '已清空本机记录，正在同步删除云端记录' : '本地记录已清空');
   }
 
   // ---------- Action routing ----------
@@ -1587,9 +2145,46 @@
         state.workouts = state.workouts.filter((x) => x.id !== w.id); saveState(); render(); toast('训练记录已删除'); return;
       }
       case 'toggle-workouts': ui.showAllWorkouts = !ui.showAllWorkouts; render(); return;
+      case 'set-workout-range':
+        if (['day', 'week', 'month'].includes(ds.range)) {
+          ui.workoutView.range = ds.range; ui.workoutView.anchor = SH.todayKey(); ui.showAllWorkouts = false; render();
+        }
+        return;
+      case 'workout-prev':
+        ui.workoutView.anchor = shiftWorkoutAnchor(ui.workoutView.anchor, ui.workoutView.range, -1); ui.showAllWorkouts = false; render(); return;
+      case 'workout-next': {
+        const wv = workoutRangeDetails();
+        if (wv.canNext) { ui.workoutView.anchor = shiftWorkoutAnchor(ui.workoutView.anchor, wv.range, 1); ui.showAllWorkouts = false; render(); }
+        return;
+      }
+      case 'workout-current': ui.workoutView.anchor = SH.todayKey(); ui.showAllWorkouts = false; render(); return;
+      case 'open-account': ui.authMode = 'login'; openAccountSheet('login'); return;
+      case 'set-auth-mode': {
+        if (ui.authBusy) return;
+        const e = $('#authEmail'); if (e) ui.authDraftEmail = e.value.trim();
+        openAccountSheet(ds.mode); return;
+      }
+      case 'cloud-sync-now': {
+        if (!cloud.auth) { openAccountSheet('login'); return; }
+        if (cloud.busy) return;
+        const r = await syncCloudNow({ silent: false });
+        if (!r.ok && !r.queued && cloud.error) toast(cloud.error, 'error');
+        return;
+      }
+      case 'cloud-logout': await handleCloudLogout(); return;
       case 'open-settings': openSettingsSheet(); return;
       case 'close-sheet': closeSheet(); return;
       case 'choose-photo': openPhotoPicker(); return;
+      case 'open-paste-ai': openPasteSheet(); return;
+      case 'fill-paste-example': {
+        const ta = $('#pasteAiText');
+        if (ta && !ta.disabled) {
+          ta.value = SH.AI_TEXT_IMPORT_EXAMPLE; ui.pasteDraft = ta.value; ta.focus();
+          ta.setSelectionRange(0, 0); ta.scrollTop = 0;
+          clearFormErrors(ta.closest('form'));
+        }
+        return;
+      }
       case 'pick-camera': { closeSheet(); const inp = $('#cameraInput'); inp.value = ''; inp.click(); return; }
       case 'pick-gallery': { closeSheet(); const inp = $('#galleryInput'); inp.value = ''; inp.click(); return; }
       case 'reset-scan': resetScan(true); return;
@@ -1652,6 +2247,8 @@
     document.addEventListener('input', (e) => {
       const t = e.target;
       if (t.id === 'scanNote') ui.scan.note = t.value;
+      else if (t.id === 'pasteAiText') ui.pasteDraft = t.value;
+      else if (t.id === 'authEmail') ui.authDraftEmail = t.value.trim();
       else if (t.id === 'chatInput') { ui.chatDraft = t.value; autoGrow(t); updateComposerState(); }
       else if (t.closest && t.closest('form[data-form="workout"]')) updateWorkoutEstimateUI();
       else if (t.closest && t.closest('form[data-form="goals"]')) updateGoalsHintUI();
@@ -1674,6 +2271,11 @@
     $('#cameraInput').addEventListener('change', (e) => { handlePickedFile(e.target.files && e.target.files[0], e.target); });
     $('#galleryInput').addEventListener('change', (e) => { handlePickedFile(e.target.files && e.target.files[0], e.target); });
     $('#importInput').addEventListener('change', (e) => { handleImportFile(e.target.files && e.target.files[0], e.target); });
+    window.addEventListener('online', () => { if (cloud.auth) scheduleCloudSync(900); });
+    document.addEventListener('visibilitychange', () => { if (!document.hidden && cloud.auth) scheduleCloudSync(700); });
+    setInterval(() => {
+      if (!document.hidden && cloud.auth && cloudConfigured() && !cloudSyncInFlight && !cloudSyncTimer) syncCloudNow({ silent: true });
+    }, 60000);
     window.__handleBack = function () {
       if (ui.dialog) { resolveDialog(false); return true; }
       if (ui.sheet) { closeSheet(); return true; }
@@ -1688,8 +2290,12 @@
       Object.keys(imgs).forEach((k) => imageCache.set(k, imgs[k]));
     } catch (e) { /* image cache is optional */ }
     api = Nutri.getApiMeta();
+    cloud.auth = loadAuthSession();
+    const meta = loadCloudMeta();
+    cloud.lastUserId = meta.lastUserId || ''; cloud.lastSyncAt = meta.lastSyncAt || 0; cloud.revision = meta.revision || 0;
     bindEvents();
     render();
+    if (cloud.auth && cloudConfigured()) scheduleCloudSync(700);
   }
 
   init().catch((e) => {

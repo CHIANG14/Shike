@@ -42,6 +42,7 @@
     bowl: '<path d="M3.5 11.5h17a8.5 8.5 0 0 1-17 0Z"/><path d="M8.5 3v3.5M12 2v4.5M15.5 3v3.5"/><path d="M8 21h8"/>',
     key: '<circle cx="8" cy="15.5" r="4.5"/><path d="m11.2 12.3 8.8-8.8M16 7.5l2.5 2.5M13.5 10l2.5 2.5"/>',
     wifi: '<path d="M2.5 8.8a14 14 0 0 1 19 0M5.7 12.3a9.3 9.3 0 0 1 12.6 0M8.8 15.7a4.8 4.8 0 0 1 6.4 0"/><circle cx="12" cy="19.2" r="1" fill="currentColor" stroke="none"/>',
+    cloud: '<path d="M7.3 18.5h10.1a4 4 0 0 0 .7-7.9A6.3 6.3 0 0 0 6 9a4.8 4.8 0 0 0 1.3 9.5Z"/>',
     more: '<circle cx="5" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.2" fill="currentColor" stroke="none"/>',
     eye: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/>',
     eyeOff: '<path d="m3 3 18 18M10.5 6c.5-.1 1-.2 1.5-.2 6 0 9.5 6.2 9.5 6.2a17 17 0 0 1-3 3.8M6.3 7.7A16 16 0 0 0 2.5 12S6 18.5 12 18.5c1.4 0 2.7-.3 3.9-.8"/><path d="M9.8 9.8a3 3 0 0 0 4.4 4.4"/>',
