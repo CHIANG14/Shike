@@ -125,7 +125,7 @@ if (-not (Test-Path -LiteralPath $keystore)) {
 }
 $distDir = Join-Path $projectRoot "dist"
 $null = New-Item -ItemType Directory -Path $distDir -Force
-$outApk = Join-Path $distDir "shike-1.3.0.apk"
+$outApk = Join-Path $distDir "shike-1.3.1.apk"
 & $java -jar $apksignerJar sign --ks $keystore --ks-key-alias "shike" --ks-pass "pass:shike-release" --key-pass "pass:shike-release" --out $outApk $alignedApk
 if ($LASTEXITCODE -ne 0) { throw "apksigner sign failed ($LASTEXITCODE)" }
 

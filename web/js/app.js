@@ -37,6 +37,7 @@
   const cloud = { auth: null, busy: false, error: '', lastSyncAt: 0, lastUserId: '', revision: 0 };
   let cloudSyncTimer = null;
   let cloudSyncInFlight = false;
+  const DEEPSEEK_API_URL = 'https://platform.deepseek.com/';
 
   function ic(name, size, cls) { return window.icon(name, size || 20, cls || ''); }
   function $(sel, root) { return (root || document).querySelector(sel); }
@@ -683,8 +684,9 @@
     return '<div class="demo-banner">' + ic('sparkles', 15) + '<span>示例模式 · 当前是演示数据</span><button type="button" data-action="clear-demo">清空示例</button></div>';
   }
   function configBannerHTML(title, sub) {
-    return '<button type="button" class="config-banner" data-action="open-settings"><span class="config-icon">' + ic('key', 20) + '</span><span class="config-copy"><strong>' +
-      SH.esc(title || '还差一步：填写 API Key') + '</strong><small>' + SH.esc(sub || '识餐与教练对话，都使用你自己的模型服务') + '</small></span><span class="config-arrow">' + ic('arrowRight', 18) + '</span></button>';
+    return '<div class="config-banner-wrap"><button type="button" class="config-banner" data-action="open-settings"><span class="config-icon">' + ic('key', 20) + '</span><span class="config-copy"><strong>' +
+      SH.esc(title || '还差一步：填写 API Key') + '</strong><small>' + SH.esc(sub || '识餐与教练对话，都使用你自己的模型服务') + '</small></span><span class="config-arrow">' + ic('arrowRight', 18) + '</span></button>' +
+      '<a class="config-banner-help" href="' + DEEPSEEK_API_URL + '" target="_blank" rel="noopener noreferrer" data-external-link>' + ic('key', 13) + ' 还没有 API Key？去 DeepSeek 开放平台获取 ' + ic('arrowUpRight', 13) + '</a></div>';
   }
   function providerHost() {
     try { return new URL(api.baseUrl).host; } catch (e) { return '已配置的模型服务'; }
@@ -1735,22 +1737,31 @@
     return found ? found.id : 'custom';
   }
   function openSettingsSheet() {
-    ui.settings = { presetId: detectedPreset() };
+    const firstRun = !api.configured && !api.baseUrl && !api.model;
+    ui.settings = { presetId: firstRun ? 'deepseek' : detectedPreset(), prefill: firstRun };
     openSheet('settings', settingsHTML());
   }
   function settingsHTML() {
     const preset = ui.settings && ui.settings.presetId || 'custom';
+    const prefill = !!(ui.settings && ui.settings.prefill);
+    const deepseek = SH.CONFIG_PRESETS.find((p) => p.id === 'deepseek') || {};
+    const baseValue = api.baseUrl || (prefill ? deepseek.baseUrl : '');
+    const modelValue = api.model || (prefill ? deepseek.model : '');
+    const visionValue = api.visionModel || (prefill ? deepseek.visionModel : '');
     const isNativeApp = Nutri.isNative();
     return [
       sheetHead('AI 服务设置', '使用你自己的 OpenAI 兼容 API。配置后，识餐与教练对话都直接连接该服务。'),
       '<form data-form="settings" novalidate>',
       '<div class="preset-scroll">' + SH.CONFIG_PRESETS.map((p) => '<button type="button" class="preset-chip' + (p.id === preset ? ' active' : '') + '" data-action="use-preset" data-preset="' + p.id + '">' + p.name + '</button>').join('') + '</div>',
-      '<p class="field-hint preset-hint">预设会填入地址与示例模型名，都可以手动修改；不同服务商的模型名称可能随时间变化。</p>',
-      '<label class="form-row"><span class="field-label">API 地址</span><input class="input" id="setBaseUrl" name="baseUrl" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://api.openai.com/v1" value="' + SH.esc(api.baseUrl || '') + '"></label>',
+      '<p class="field-hint preset-hint">首次使用已默认选好 DeepSeek，只需要粘贴 API Key；也可以切换其它服务商。预设会填入地址与示例模型名，都可以手动修改；不同服务商的模型名称可能随时间变化。</p>',
+      '<div class="key-help-card"><div class="key-help-head"><span class="key-help-icon">' + ic('key', 17) + '</span><div><strong>还没有 API Key？</strong><small>不知道选哪家的话，可以先用 DeepSeek：注册 / 登录 → 按量充值 → API Keys → 创建并复制。</small></div></div>' +
+      '<a class="key-help-link" href="' + DEEPSEEK_API_URL + '" target="_blank" rel="noopener noreferrer" data-external-link>' + ic('key', 15) + ' 去 DeepSeek 开放平台获取 API Key ' + ic('arrowUpRight', 14) + '</a>' +
+      '<p class="key-help-note">API Key 按使用量计费，不是网页版会员；食刻不收取模型服务费用。Key 只保存在本机。</p></div>',
+      '<label class="form-row"><span class="field-label">API 地址</span><input class="input" id="setBaseUrl" name="baseUrl" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://api.openai.com/v1" value="' + SH.esc(baseValue) + '"></label>',
       '<label class="form-row"><span class="field-label">API Key</span><div class="key-input-wrap"><input class="input" id="setApiKey" name="apiKey" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="' + (api.configured ? '已保存 ' + SH.esc(api.masked) + '，留空则不修改' : '粘贴你的 API Key') + '"><button type="button" class="key-toggle" data-action="toggle-key" aria-label="显示或隐藏 API Key">显示</button></div></label>',
       (api.configured ? '<p class="key-saved">' + ic('shield', 14) + ' 已保存 ' + SH.esc(api.masked) + ' <button type="button" class="inline-danger" data-action="clear-key">移除密钥</button></p>' : ''),
-      '<label class="form-row"><span class="field-label">对话模型 <em>必填</em></span><input class="input" id="setModel" name="model" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="例如：gpt-4o-mini" value="' + SH.esc(api.model || '') + '"></label>',
-      '<label class="form-row"><span class="field-label">识图模型</span><input class="input" id="setVisionModel" name="visionModel" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="留空则同对话模型" value="' + SH.esc(api.visionModel || '') + '"></label>',
+      '<label class="form-row"><span class="field-label">对话模型 <em>必填</em></span><input class="input" id="setModel" name="model" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="例如：gpt-4o-mini" value="' + SH.esc(modelValue) + '"></label>',
+      '<label class="form-row"><span class="field-label">识图模型</span><input class="input" id="setVisionModel" name="visionModel" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="留空则同对话模型" value="' + SH.esc(visionValue) + '"></label>',
       '<p class="field-hint">识图模型必须支持图片输入。DeepSeek 官方 API 的 V4.1-Flash-1214 请选择 DeepSeek 预设，模型名填 <strong>deepseek-flash</strong>；App 会自动关闭深度思考并启用 JSON 输出。其他服务可填视觉版 Qwen-VL、gpt-4o-mini 或 Gemini Flash。API 地址末尾一般以 /v1 结尾，DeepSeek 可直接填 https://api.deepseek.com，也可以粘贴完整的 /chat/completions 地址。</p>',
       '<div id="connectionStatus" class="connection-status" role="status" aria-live="polite"></div>',
       '<p class="form-error" hidden></p>',
@@ -2694,6 +2705,16 @@
   // ---------- Events & init ----------
   function bindEvents() {
     document.addEventListener('click', (e) => {
+      const extLink = e.target.closest ? e.target.closest('a[data-external-link]') : null;
+      if (extLink) {
+        if (Nutri.isNative()) {
+          e.preventDefault();
+          Promise.resolve(Nutri.openExternal(extLink.href)).then((res) => {
+            if (res && res.ok === false) toast(res.error || '无法打开浏览器，请手动访问 platform.deepseek.com。', 'error');
+          }).catch(() => toast('无法打开浏览器，请手动访问 platform.deepseek.com。', 'error'));
+        }
+        return;
+      }
       const dialogBtn = e.target.closest('[data-dialog-action]');
       if (dialogBtn) { e.preventDefault(); resolveDialog(dialogBtn.dataset.dialogAction === 'yes'); return; }
       const el = e.target.closest('[data-action]');

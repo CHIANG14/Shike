@@ -156,6 +156,13 @@
     async installUpdate(fileName) {
       if (!isNative()) return { ok: false, code: 'BROWSER_PREVIEW', error: '浏览器预览无法打开系统安装器。' };
       return callNative('installUpdate', [fileName], 30000);
+    },
+    async openExternal(url) {
+      if (!isNative()) {
+        try { window.open(String(url), '_blank', 'noopener,noreferrer'); return { ok: true }; }
+        catch (e) { return { ok: false, error: '无法打开浏览器，请手动访问 platform.deepseek.com。' }; }
+      }
+      return callNative('openExternal', [String(url)], 15000);
     }
   };
 

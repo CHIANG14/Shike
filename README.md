@@ -6,7 +6,7 @@
 
 ![食刻 · 产品总览](docs/overview.png)
 
-> 总览图沿用 v1.0 的界面排布；v1.1.0 新增的运动记录主页视图、粘贴 AI 识图文字与云同步，v1.2.0 新增应用内「检查更新」，v1.3.0 升级教练为多会话全话题聊天并加入预测追问；网页版 PWA 可在 iPhone 上安装到主屏幕，最新界面见下方[界面导览](#界面导览)。
+> 总览图沿用 v1.0 的界面排布；v1.1.0 新增的运动记录主页视图、粘贴 AI 识图文字与云同步，v1.2.0 新增应用内「检查更新」，v1.3.0 升级教练为多会话全话题聊天并加入预测追问，v1.3.1 新增 DeepSeek API Key 获取引导并补充 iPhone 网页版 PWA，最新界面见下方[界面导览](#界面导览)。
 
 ## 在 iPhone 上使用（网页版 PWA）
 
@@ -19,22 +19,24 @@
 3. 从主屏幕上的「食刻」图标打开，就会以全屏 App 方式运行。首次打开可点「先体验示例」；正式使用请到「我的」填写 AI 服务，并在「账号与云同步」登录。
 4. 已有 Android 记录：在 Android 的「我的 → 账号与云同步」登录并同步，iPhone 上登录同一个账号即可；也可以从 Android 导出 JSON 备份，传到 iPhone 后在网页版导入（照片与 API Key 不随备份迁移）。
 
+如果不会获取 API Key：打开「我的 → AI 服务」，页面会显示「还没有 API Key？」说明卡片，点「去 DeepSeek 开放平台获取 API Key」即可在浏览器里打开 <https://platform.deepseek.com/>；首次打开还会默认选好 DeepSeek 并预填地址与模型，只需要粘贴 Key。
+
 **网页版可以填写 API 实现 AI 对话，也可以登录账号同步数据。** AI 识餐、粘贴整理、教练对话与预测追问都可用；在「我的 → AI 服务」选择预设（DeepSeek / 硅基流动 / 阿里云百炼 / OpenAI / OpenRouter）或自定义，填写 API 地址、模型与 API Key，保存后请求由浏览器直接发往你填写的服务商。账号登录沿用同一个 Supabase 项目，可与 Android 版多设备合并同步。
 
 限制：网页版的 API Key 保存在浏览器本地存储中（不是系统 Keystore）；Safari 与主屏幕 App 的本地数据分开保存；没有 App Store 包，不能应用内安装 Android APK；网页版会随站点更新，离线只能查看已缓存内容。完整说明与已知边界见[网页版 PWA 与 iPhone 使用](#网页版-pwa-与-iphone-使用)。
 
 ## 直接安装（Android）
 
-- 安装包：[dist/shike-1.3.0.apk](dist/shike-1.3.0.apk)（[GitHub Release v1.3.0](https://github.com/CHIANG14/Shike/releases/tag/v1.3.0)）
-- 版本：`1.3.0`（versionCode 5）
-- 大小：653,822 字节（约 0.62 MiB）
-- SHA-256：`4d0e9ff266a2bb74940246b80edf79788c7ee86b9d684d085ebafb09ec3a6b03`
+- 安装包：[dist/shike-1.3.1.apk](dist/shike-1.3.1.apk)（[GitHub Release v1.3.1](https://github.com/CHIANG14/Shike/releases/tag/v1.3.1)）
+- 版本：`1.3.1`（versionCode 6）
+- 大小：703,782 字节（约 0.67 MiB）
+- SHA-256：`abcafa186fd25646fb95421a1a3f8183050fa0bea24c46e5c9ab3605041974c9`
 - 系统要求：Android 8.0 及以上（minSdk 26，targetSdk 34）；已在 Android 13（API 33）模拟器上实测核心流程
 - 权限：`INTERNET` 与 `REQUEST_INSTALL_PACKAGES`（后者仅用于应用内更新，必须经系统安装器由你确认）；相册/文件通过系统选择器读取，拍照交给系统相机，不申请全盘存储或相机权限
 - 签名：自签名发布证书，证书主题 `CN=Shike, OU=Mobile, O=Shike, L=Shanghai, ST=Shanghai, C=CN`，APK Signature Scheme v2 + v3 验证通过
 
 ```powershell
-adb install -r .\dist\shike-1.3.0.apk
+adb install -r .\dist\shike-1.3.1.apk
 ```
 
 也可以把 APK 发送到手机上，允许“安装未知来源应用”后安装。首次打开会看到引导页；没有 API Key 也可以先点**先体验示例**，体验完整界面与示例识别结果。
@@ -49,6 +51,7 @@ adb install -r .\dist\shike-1.3.0.apk
 | 粘贴 AI 识图结果 | **v1.1.0 新增**：把其他 AI 识图后给出的食物、估重、热量与营养文字粘贴进来（表格、列表或自然语言），由已配置的对话模型整理为同样的可勾选食物清单；支持未逐项给出的蛋白/脂肪/碳水由 AI 补齐，保留原文误差提醒，保存为新餐或并入已有餐次 |
 | 运动记录 | **v1.1.0 升级**：运动记录从“我的”移到主页，支持**日 / 周 / 月**视图切换、上一周期/下一周期浏览、分时段/每日/每周消耗柱状图、次数/时长/消耗汇总与记录列表；可从主页直接记运动。v1.3.0 调整到今日餐盘下方，并让日/周/月居中显示 |
 | 账号与云同步 | **v1.1.0 新增**：可选邮箱 + 密码登录（Supabase Auth）；登录后饮食、训练、体重、档案、目标与教练对话自动保存到账号，多设备按记录合并；删除会同步到其他设备；登出保留本机记录，换账号会提示覆盖 |
+| AI 接入引导 | **v1.3.1 新增**：未配置 AI 的提醒条与「AI 服务设置」都内置「还没有 API Key？」说明和 DeepSeek 开放平台入口（`https://platform.deepseek.com/`）；首次打开默认选好 DeepSeek 并预填 `https://api.deepseek.com`、`deepseek-flash`，只需要粘贴 Key；Android 用系统浏览器打开，网页版新标签打开 |
 | 应用内检查更新 | **v1.2.0 新增**：我的 → 关于与更新 → 检查更新；对比 GitHub Releases 最新版本，展示更新说明，应用内下载 APK、校验 SHA-256 后调起系统安装器；不静默安装 |
 | 饮食记录 | 一周日期条；按餐次分组展示食物清单与营养合计；**每餐默认最多展示 3 种食物，超过 3 种时收起**，点「显示更多（还有 N 种）」展开、点「收起食物」恢复；手动加一餐、给已有餐次加食物、调整任意食物、删除整餐；同一天可由多餐组成 |
 | 目标与身体 | 每日热量与三大营养素目标；昵称、性别、年龄、身高、当前体重、目标体重、活动水平；计算 BMI（中国成人参考）、基础代谢 BMR（Mifflin–St Jeor）与每日消耗估算 TDEE；体重历史与趋势曲线 |
@@ -70,13 +73,17 @@ adb install -r .\dist\shike-1.3.0.apk
 ## 三步开始使用
 
 1. **先用示例看一遍**：引导页点“先体验示例” → 底部进入“识餐” → 点“看看一份中式家常套餐的识别示例”。可勾选/调整食物，点保存，选择“新建一餐 · 晚餐”或并入已有晚餐。
-2. **配置你自己的模型**：底部“我的” → “AI 服务” → 选择预设或手动填写 API 地址、API Key、对话模型、识图模型 → “测试连接” → “保存设置”。识图模型必须支持图片输入。
+2. **配置你自己的模型**：底部“我的” → “AI 服务”。首次打开默认选好 DeepSeek 并预填地址与模型，只需要粘贴 API Key（没有 Key 时点「去 DeepSeek 开放平台获取 API Key」）→ “测试连接” → “保存设置”。也可以切换其它预设或手动修改地址/模型；识图模型必须支持图片输入。
 3. **开始真实记录**：点“开始记录”或清空示例后，用“拍照或选择照片”识别真实餐食，或在「识餐」点“粘贴 AI 识图结果”导入其他 AI 的文字分析；在“饮食”里管理食物清单，在“我的”里记录体重、训练与目标；在“教练”里聊训练和饮食。
 4. **可选：登录并云同步**：底部“我的” → “账号与云同步” → “登录 / 注册”。登录后每次修改会自动同步；换设备登录同一账号即可合并记录。不登录也完全可以离线使用。
 
 > 示例模式下，新增个人记录、修改档案或目标时会先询问“开始记录自己的数据？”。确认后会清空示例数据并保存刚填写的内容；只编辑示例里已有的某餐则会留在示例模式。
 
 ## 配置 AI 服务
+
+**不会获取 API Key？** 「AI 服务设置」顶部和所有“未配置 AI”的提醒条都提供「还没有 API Key？去 DeepSeek 开放平台获取」入口，点击后用系统浏览器/新标签打开 <https://platform.deepseek.com/>。按页面提示：注册 / 登录 → 按量充值 → 在「API Keys」里创建并复制 Key → 回到食刻粘贴。首次打开设置还会默认选中 DeepSeek 并预填 `https://api.deepseek.com` 与 `deepseek-flash`，避免不知道地址和模型怎么填。
+
+> API Key 是按 token 用量向服务商付费，不是网页版会员，也不是食刻账号；食刻不收取这笔模型费用。Android 外链白名单只放行 `https://platform.deepseek.com`，点击会用系统浏览器打开，不在 App 内收款；网页版 PWA 用新标签打开。
 
 设置页支持任意 **OpenAI 兼容**服务：
 
@@ -241,7 +248,7 @@ v1.0.1 已针对这个报错做了四层修复：
 
 ## 界面导览
 
-五张主界面 + 引导页 + 文字导入流程 + 网页版安装引导，共 22 张；完整截图在 [docs/screenshots](docs/screenshots/)。
+五张主界面 + 引导页 + 文字导入流程 + 网页版安装引导 + API Key 获取引导，共 23 张；完整截图在 [docs/screenshots](docs/screenshots/)。
 
 | 文件 | 内容 |
 | --- | --- |
@@ -267,6 +274,7 @@ v1.0.1 已针对这个报错做了四层修复：
 | [20-coach-thread.png](docs/screenshots/20-coach-thread.png) | v1.3.0：全话题聊天、代码块与三项预测追问 |
 | [21-diary-collapsed.png](docs/screenshots/21-diary-collapsed.png) | v1.3.0：每餐默认最多 3 项，点击显示更多 |
 | [22-pwa-install.png](docs/screenshots/22-pwa-install.png) | 网页版：iPhone Safari 的「安装到手机」说明卡片 |
+| [23-deepseek-key-help.png](docs/screenshots/23-deepseek-key-help.png) | v1.3.1：首次配置默认 DeepSeek 预设 + 「还没有 API Key？」获取引导 |
 
 视觉上采用暖纸色底、森林绿主色、青柠黄绿强调色和番茄橙点缀；中文无衬线正文搭配紧凑的数字字体；圆角卡片、细线图标、极少但克制的动效。所有图标、插画与界面代码均为项目内资源，不依赖在线字体或 CDN。
 
@@ -331,7 +339,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build-android.ps1 `
 4. 用 D8 生成 `classes.dex`
 5. **显式用正斜杠**把 assets 写入 APK（Windows 版 aapt2 的 `-A` 会把反斜杠写进 zip 条目，导致 AssetManager 找不到文件；脚本已绕开此坑）
 6. `zipalign`、`apksigner` 签名并用 v2/v3 验证
-7. 输出 `dist/shike-1.3.0.apk` 与 SHA-256
+7. 输出 `dist/shike-1.3.1.apk` 与 SHA-256
 
 ### 签名密钥说明
 
@@ -426,6 +434,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build-android.ps1 `
 - 真实接口连通：在部署页面通过应用表单配置真实 DeepSeek 地址 + 故意无效的 Key → 请求真实到达 DeepSeek 并返回 401，界面显示「API Key 无效」；部署页面内调用真实 Supabase Auth，错误密码返回「邮箱或密码不正确」；五家内置服务的 CORS 预检均允许 GitHub Pages 来源
 - 未用真实有效模型 Key；未在部署页面创建真实账号（完整成功登录/同步由本地模拟 Supabase 覆盖）；未在实体 iPhone 上实机操作「添加到主屏幕」
 
+**v1.3.1 · DeepSeek API Key 获取引导（浏览器 + Android 13 模拟器）**
+
+- 浏览器未配置提醒条（扫描页、教练首页等）新增「还没有 API Key？去 DeepSeek 开放平台获取」：`href` 为 `https://platform.deepseek.com/`、`target="_blank"`、`rel="noopener noreferrer"`；点击后新标签进入 DeepSeek（跳转到登录页）
+- 「AI 服务设置」首次打开：默认选中 DeepSeek，API 地址 `https://api.deepseek.com`、对话模型与识图模型均为 `deepseek-flash`，API Key 为空；顶部显示「还没有 API Key？」卡片（注册 / 登录 → 按量充值 → API Keys → 创建并复制）与外链；切换硅基流动、切回 DeepSeek 后字段更新正常
+- Android 13（API 33）模拟器：用临时开启 WebView 调试的 v1.3.1 测试包验证，首次配置与帮助卡片正常；点击获取 Key 链接后 logcat 记录 `android.intent.action.VIEW`，`dat=https://platform.deepseek.com/...`，系统 Chrome 成为前台；直接调用 `openExternal('https://example.com/')` 被白名单拒绝
+- Android 端新增原生 `openExternal` 桥，只允许 HTTPS 的 `platform.deepseek.com`；PWA 使用普通新标签链接。最终 APK 已重新移除调试开关并构建：versionCode 6 / versionName 1.3.1，703,782 字节，SHA-256 `abcafa186fd25646fb95421a1a3f8183050fa0bea24c46e5c9ab3605041974c9`；`classes.dex` 含 `openExternal` 且无 WebView 调试开关，24 个 web 资产与源码 SHA-256 完全一致，v2/v3 签名与 v1.3.0 同证书
+- 网页版 PWA 与 Android 同步更新到 v1.3.1，GitHub Pages 由 Actions 自动重新部署
+
 **Android 实机形态（Android 13 / API 33 Google APIs x86_64 模拟器，WHPX）**
 
 - APK 安装、启动、离线资产渲染；Android WebView 中界面与浏览器一致
@@ -451,11 +467,11 @@ shike/
 ├─ .github/
 │  └─ workflows/pages.yml        推送 web/** 时自动部署 GitHub Pages PWA
 ├─ dist/
-│  └─ shike-1.3.0.apk            可直接安装的签名 APK
+│  └─ shike-1.3.1.apk            可直接安装的签名 APK
 ├─ docs/
 │  ├─ overview.png               产品总览
 │  ├─ 设计说明.md
-│  └─ screenshots/               22 张界面截图
+│  └─ screenshots/               23 张界面截图
 ├─ supabase/
 │  ├─ schema.sql                 云同步表、RLS 策略与 updated_at 触发器
 │  └─ README.md                  项目创建、配置与同步协议说明
@@ -490,13 +506,13 @@ shike/
 - 云同步不包含餐食照片与 AI API Key；同步为“自动触发 + 60 秒软轮询 + 回到前台/恢复网络触发”，不是实时推送；冲突按更新时间较新者胜出（极端同时编辑同一记录可能保留其中一方）；暂未提供 App 内改密、找回密码、注销账号页面
 - iPhone 目前只有网页版 PWA，没有原生 iOS App / App Store 包；网页版没有系统 Keystore，API Key 保存在该站点浏览器的 `localStorage`；Safari 与主屏幕 App 的本地数据分开保存；离线只能看已缓存内容，AI、云同步与检查更新需联网；后台同步受 iOS 节流；网页版不能应用内安装 APK
 - 网页版直接请求模型服务依赖服务商 CORS（已探测五家内置预设支持，自定义服务需自行确认）；真实付费 Key 的完整对话/识图仍需你填入验证；未在实体 iPhone 上实机测试添加到主屏幕
-- 应用内更新需要用户确认系统安装器，不能静默安装；首次更新需允许安装未知应用；依赖 GitHub Releases 最新发布与 SHA-256 digest；从 v1.2.0 起可应用内升级到 v1.3.0；v1.1.0 及更早版本仍需先手动安装一次 v1.2.0
+- 应用内更新需要用户确认系统安装器，不能静默安装；首次更新需允许安装未知应用；依赖 GitHub Releases 最新发布与 SHA-256 digest；从 v1.2.0 起可应用内升级到 v1.3.1；v1.1.0 及更早版本仍需先手动安装一次 v1.2.0
 - 备份不含餐食照片；照片只存在本机 IndexedDB
 - 识餐、教练共用一个 OpenAI 兼容服务与同一把 Key；暂不支持为两者分别选不同服务商
 - 粘贴文字方式得到的是 AI 根据原文整理的估算清单；原文未逐项给出的营养值由 AI 按常见食材补齐，可能与原文合计存在少量差异；该方式不会生成餐食照片
 - 模型输出不合法 JSON 时已支持自动重试、兼容回退、区间解析与分类错误提示；持续失败时会明确告知原因，不静默丢弃或写入猜测数据
 - 教练更名为“教练”，但聊天不限话题；系统提示与界面仍会提醒医疗、法律等专业问题应咨询专业人士。回答质量取决于你接入的模型；预测追问会额外消耗少量 token，且不写入聊天记录，重新打开旧会话默认不显示历史预测
-- 聊天记录默认保存 300 条消息、50 个会话；更早的内容会被裁剪（建议重要对话自行保留）。预测请求只带最近 8 条消息；多会话与自定义入口随云同步/备份保存；旧版 App 不识别 v1.3.0 会话字段，多设备使用时建议都升级到 v1.3.0
+- 聊天记录默认保存 300 条消息、50 个会话；更早的内容会被裁剪（建议重要对话自行保留）。预测请求只带最近 8 条消息；多会话与自定义入口随云同步/备份保存；旧版 App 不识别 v1.3.0 会话字段，多设备使用时建议都升级到 v1.3.1
 - 自定义“对话入口”指编辑/添加默认四个入口的名称、说明、开场白与图标，并可恢复默认；暂不提供导入其他 AI 的整段聊天记录文件
 - 还未实现条码扫描、常见食物数据库、饮水记录、周期报告、CSV 导出、小组/教练共享等功能
 - 后续可优先考虑：常见食物离线库与快速复用、端到端加密云同步、云同步餐食照片、自定义模型参数模板（不同服务商 `max_tokens` 差异）、练习计划与提醒

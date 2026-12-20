@@ -1,5 +1,5 @@
 /* 食刻 PWA service worker: app-shell offline cache. Bump CACHE when web assets change. */
-const CACHE = 'shike-pwa-v1.3.0-2';
+const CACHE = 'shike-pwa-v1.3.1-1';
 const SHELL = [
   './', './index.html', './manifest.webmanifest',
   './css/app.css', './js/icons.js', './js/native.js', './js/data.js', './js/app.js', './js/pwa.js',

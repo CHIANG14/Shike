@@ -486,6 +486,10 @@ img { max-width: 100%; }
 .config-copy { flex: 1; min-width: 0; }
 .config-copy strong { display: block; font-size: 11.5px; line-height: 1.4; font-weight: 750; }
 .config-copy small { display: block; font-size: 9.3px; line-height: 1.45; margin-top: 1px; color: #8B7448; }
+.config-banner-wrap { width: 100%; }
+.config-banner-wrap .config-banner { margin-left: auto; margin-right: auto; }
+.config-banner-help { display: flex; align-items: center; justify-content: center; gap: 4px; width: fit-content; max-width: 100%; margin: 7px auto 0; padding: 5px 8px; font-size: 9.5px; font-weight: 700; line-height: 1.45; color: #6E5A2F; text-align: center; text-decoration: underline; text-underline-offset: 2px; }
+.config-banner-help .icon { flex: none; }
 .config-arrow { flex: none; color: #99763A; }
 .sample-link { display: flex; align-items: center; width: 100%; text-align: left; gap: 9px; margin-top: 10px; border-radius: 18px; padding: 10px 11px; background: #F0F2E6; border: 1px dashed rgba(56, 87, 52, .2); color: var(--ink-soft); }
 .sample-link-icon { width: 34px; height: 34px; border-radius: 12px; background: #fff; display: grid; place-items: center; color: var(--green); flex: none; }
@@ -821,6 +825,15 @@ textarea.input { resize: none; min-height: 66px; height: auto; line-height: 1.55
 .key-input-wrap .input { padding-right: 55px; }
 .key-toggle { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); height: 34px; padding: 0 9px; border-radius: 10px; background: var(--surface-2); color: var(--green); font-size: 10.5px; font-weight: 700; }
 .key-saved { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; margin: -4px 0 12px; padding: 8px 10px; border-radius: 12px; background: #EEF4E5; color: #557046; font-size: 10px; line-height: 1.45; }
+.key-help-card { margin: 0 0 13px; padding: 11px 11px 10px; border-radius: 17px; background: #F4F7EC; border: 1px solid rgba(111, 141, 96, .2); }
+.key-help-head { display: flex; align-items: flex-start; gap: 8px; }
+.key-help-icon { width: 32px; height: 32px; border-radius: 11px; background: #FFFDF7; color: var(--green); display: grid; place-items: center; flex: none; }
+.key-help-head > div { min-width: 0; }
+.key-help-head strong { display: block; font-size: 11.5px; line-height: 1.45; font-weight: 750; color: var(--ink); }
+.key-help-head small { display: block; margin-top: 2px; font-size: 9.5px; line-height: 1.6; color: var(--ink-soft); }
+.key-help-link { display: flex; align-items: center; justify-content: center; gap: 5px; width: 100%; margin-top: 9px; padding: 9px 10px; border-radius: 12px; background: var(--surface); border: 1px solid rgba(89, 116, 72, .24); color: var(--green); font-size: 10.5px; line-height: 1.35; font-weight: 750; text-decoration: none; box-shadow: 0 3px 8px rgba(42, 51, 39, .035); }
+.key-help-link .icon:last-child { margin-left: 1px; }
+.key-help-note { margin-top: 7px; font-size: 8.8px; line-height: 1.55; color: #8A9084; }
 .inline-danger { margin-left: auto; padding: 2px 0; font-size: 10px; font-weight: 700; color: #9F4B39; text-decoration: underline; text-underline-offset: 2px; }
 .preset-scroll { display: flex; gap: 6px; margin: 0 -3px; padding: 2px 3px 4px; overflow-x: auto; scrollbar-width: none; }
 .preset-scroll::-webkit-scrollbar { display: none; }

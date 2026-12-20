@@ -654,6 +654,31 @@ public class MainActivity extends Activity {
                 }
             });
         }
+
+        @JavascriptInterface
+        public void openExternal(final String callbackId, final String urlString) {
+            runOnUiThread(() -> {
+                JSONObject out = new JSONObject();
+                try {
+                    Uri uri = Uri.parse(urlString == null ? "" : urlString.trim());
+                    if (!isAllowedExternalHelpUrl(uri)) throw new IllegalArgumentException("链接不在允许的范围内。");
+                    Intent intent = new Intent(Intent.ACTION_VIEW, uri);
+                    intent.addCategory(Intent.CATEGORY_BROWSABLE);
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(intent);
+                    out.put("ok", true);
+                } catch (Exception e) {
+                    errorOut(out, "无法打开浏览器，请手动访问 platform.deepseek.com。", "OPEN_EXTERNAL");
+                }
+                deliver(callbackId, out);
+            });
+        }
+    }
+
+    private static boolean isAllowedExternalHelpUrl(Uri uri) {
+        if (uri == null || uri.getUserInfo() != null) return false;
+        return "https".equalsIgnoreCase(uri.getScheme())
+                && "platform.deepseek.com".equalsIgnoreCase(uri.getHost());
     }
 
     private static boolean isAllowedUpdateUrl(URL u) {

@@ -1,7 +1,7 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '1.3.0';
+  const APP_VERSION = '1.3.1';
   const STORAGE_KEY = 'shike.state.v1';
   const PREVIEW_CONFIG_KEY = 'shike.preview.api.v1';
   const AUTH_KEY = 'shike.auth.v1';
