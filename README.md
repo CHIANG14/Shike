@@ -207,6 +207,7 @@ v1.0.1 已针对这个报错做了四层修复：
 
 - 地址：**<https://chiang14.github.io/Shike/>**（GitHub Pages，HTTPS，由 `.github/workflows/pages.yml` 从 `web/` 自动部署）。
 - iPhone：用 **Safari** 打开 → 底部「分享」→「添加到主屏幕」→「添加」；之后从主屏幕图标打开，以独立全屏窗口运行（`display: standalone`、`apple-mobile-web-app-capable`，已适配刘海与底部安全区）。iPhone 的 Safari 不会出现“安装 App”按钮，也不会自动弹安装提示。
+- 若此前已经把旧版本添加到主屏幕，iOS 会缓存主屏幕图标；请先删除旧图标，再重新从 Safari「添加到主屏幕」。本次已修复 `apple-touch-icon` 与 192/32 图标文件，并给图标链接加上 `?v=2` 刷新缓存。
 - 安卓/桌面浏览器：Chrome / Edge 等支持安装时，「我的 → 安装到手机」会出现「安装到主屏幕」按钮；其它浏览器按页面卡片提示从菜单添加到主屏幕或安装应用。已作为独立 App 打开时，该卡片自动隐藏。
 - 没有 iOS 原生工程、IPA 或 App Store 包；当前这是唯一的 iPhone 使用方式。Android APK 不能装在 iPhone 上。
 

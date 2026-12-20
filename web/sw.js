@@ -1,10 +1,10 @@
 /* 食刻 PWA service worker: app-shell offline cache. Bump CACHE when web assets change. */
-const CACHE = 'shike-pwa-v1.3.0-1';
+const CACHE = 'shike-pwa-v1.3.0-2';
 const SHELL = [
   './', './index.html', './manifest.webmanifest',
   './css/app.css', './js/icons.js', './js/native.js', './js/data.js', './js/app.js', './js/pwa.js',
-  './icons/icon-32.png', './icons/icon-192.png', './icons/icon-512.png',
-  './icons/icon-maskable-512.png', './icons/apple-touch-icon.png',
+  './icons/icon-32.png?v=2', './icons/icon-192.png?v=2', './icons/icon-512.png?v=2',
+  './icons/icon-maskable-512.png?v=2', './icons/apple-touch-icon.png?v=2',
   './assets/sample/breakfast.webp', './assets/sample/lunch.webp', './assets/sample/dinner.webp',
   './assets/sample/snack.webp', './assets/sample/scan.webp', './assets/sample/onboarding.webp'
 ];
