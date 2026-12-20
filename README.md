@@ -357,7 +357,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build-android.ps1 `
 - 多会话：历史对话列表、自由输入创建新会话、刷新后 2 个会话及消息仍在；重命名生效；删除会话后只剩 1 个会话、被删消息清除、`chatSessions` 与 `chat` 墓碑写入；示例态不会写入同步元数据（符合既有约定）
 - 入口自定义：编辑默认入口（名称 / 说明 / 开场白）→ 添加“学习搭子”自定义入口（含图标与开场白）→ 打开自定义入口 → 删除该入口 → 恢复默认，状态回到 4 个默认入口；历史对话不受入口修改影响
 - Node 单测：旧版单一 `chat` 迁移为 `legacy` 会话；`chatSessions` / `chatEntries` 双设备并集合并、墓碑删除、与同步元数据往返；按 `sessionId` 隔离请求上下文；预测请求参数（JSON 模式 / DeepSeek thinking / 上下文截取）
-- 未使用真实付费模型；预测请求与回答均通过本地 OpenAI 兼容模拟服务验证。v1.3.0 新增会话字段的云同步做了合并/墓碑/往返单测，未重新执行真实 Supabase 双设备端到端（v1.1.0 曾完整实测）；Android 端进行构建与安装冒烟，未自动点击系统安装器完成真实跨版本升级
+- Android 13（API 33）模拟器真实升级实测：已装 v1.2.0 联调测试包（开启 WebView 调试、使用同一签名密钥）通过真实 GitHub `releases/latest` 检查到 v1.3.0 → 应用内下载本 Release 的 653,822 字节 APK → 设备端 SHA-256 与 Release `digest` 一致 → 系统安装器显示 “Do you want to update this app?” → 用 ADB 点击 “Update” → 安装成功（versionCode 5 / versionName 1.3.0，数据保留）；安装后设备 `base.apk` 的 SHA-256 与 Release 资产完全一致
+- 安装后的 v1.3.0 正式包在 Android 13 模拟器 WebView 中冒烟通过：今日餐盘在运动记录上方、日/周/月文字居中偏差 ≤0.003 px、饮食每餐 3 项折叠与展开、教练首页四个入口与“随便聊聊”开场白正常，无异常日志
+- 未使用真实付费模型；预测请求与回答均通过本地 OpenAI 兼容模拟服务验证。v1.3.0 新增会话字段的云同步做了合并/墓碑/往返单测，未重新执行真实 Supabase 双设备端到端（v1.1.0 曾完整实测）
 
 **Android 实机形态（Android 13 / API 33 Google APIs x86_64 模拟器，WHPX）**
 
@@ -369,9 +371,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build-android.ps1 `
 
 **验证边界**
 
-- 没有使用真实服务商的付费 AI API Key；真实的 DeepSeek、OpenAI、硅基流动、百炼、OpenRouter 账号需要你自行填入验证。模拟服务覆盖了标准 OpenAI 兼容请求/响应、401、非食物及 DeepSeek JSON/思考模式的各类边界形态；v1.2.0 在浏览器端、Node 单测与 Android 13 模拟器 WebView 内完成验证（应用内更新使用本地 mock Releases / APK；v1.1.0 曾用真实 Supabase 注册 + 同步），v1.3.0 在浏览器端与 Node 单测中验证新功能，未重跑 v1.0.0 的全部原生端到端流程；最终 APK 已重新构建、确认已移除 WebView 调试开关并验证 v2/v3 签名与资源一致
+- 没有使用真实服务商的付费 AI API Key；真实的 DeepSeek、OpenAI、硅基流动、百炼、OpenRouter 账号需要你自行填入验证。模拟服务覆盖了标准 OpenAI 兼容请求/响应、401、非食物及 DeepSeek JSON/思考模式的各类边界形态；v1.2.0 在浏览器端、Node 单测与 Android 13 模拟器 WebView 内完成验证（应用内更新使用本地 mock Releases / APK；v1.1.0 曾用真实 Supabase 注册 + 同步）；v1.3.0 在浏览器端、Node 单测与 Android 13 模拟器 WebView 内完成验证，未重跑 v1.0.0 的全部原生端到端流程；最终 APK 已重新构建、确认 `classes.dex` 无 `setWebContentsDebuggingEnabled`、未声明 debuggable，并验证 v2/v3 签名与资源一致
 - v1.1.0 的账号与云同步同时通过了本地 Supabase Auth/PostgREST 模拟服务与真实 Supabase 项目实测（注册、登录、双设备合并、墓碑删除、跨账号 RLS 拦截）；Confirm email 已关闭，未验证邮箱确认链接流程。云同步照片与 API Key 不在同步范围，账号注销 / 改密 / 找回密码暂未提供 App 内页面；Android 端网络白名单放行 `*.supabase.co`、`api.github.com` 与本地调试主机，其它网页层外联仍被拦截
-- v1.2.0 的应用内更新已验证真实的系统安装器调起与 SHA-256 校验（mock Releases）；尚未在真实 GitHub Release 上完成“已装旧版本 → 应用内下载 → 覆盖升级”的一次实测，也未测试不同手机厂商的安装器权限页差异；首次从 v1.1.0 升级需手动安装 v1.2.0
+- v1.2.0 的应用内更新已验证真实的系统安装器调起与 SHA-256 校验（mock Releases），并在 v1.3.0 发布后用真实 GitHub Release 完成了一次“已装 v1.2.0 → 应用内检查 → 下载 → SHA-256 校验 → 系统安装器 → 手动确认 Update → 覆盖升级到 v1.3.0”的实测；起始 v1.2.0 为联调测试构建（开启 WebView 调试、同一签名），安装落盘的是正式 v1.3.0 资产；未测试不同手机厂商的安装器权限页差异；首次从 v1.1.0 升级需手动安装 v1.2.0
 - 系统相册路径已实测；**相机拍照**路径走的是 Android 标准 `ACTION_IMAGE_CAPTURE` + 自定义 FileProvider URI 授权，但制作时的无界面模拟器虚拟相机应用自身崩溃/卡顿，未能完成相机拍照取回整条链路。请在带可用相机的真机上复测拍照；若相机应用不可用，代码会尝试回退到系统文件选择器
 - 模拟器为软件渲染，首次冷启动 WebView 可能比真机慢；冷启动后界面正常
 - 营养与热量均为估算，BMI/BMR/TDEE/MET 消耗为公式参考，不构成医疗诊断或个体化处方
