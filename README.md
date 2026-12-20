@@ -2,13 +2,28 @@
 
 > 好好吃饭，也好好照顾自己。
 
-食刻是一款轻量、本地优先的 AI 营养手账 Android App：拍一餐，让大模型把它拆成**逐项食物清单**，估算每项的重量区间、热量、蛋白质、碳水与脂肪，再勾选、微调并保存到某一天某一餐。它还提供营养目标、健身记录、体重与身体档案，以及一个基于你填写 API Key 的 AI 教练——可以聊训练和饮食，也可以聊任何话题。
+食刻是一款轻量、本地优先的 AI 营养手账：有 Android App，也有可直接在 iPhone 上使用的**网页版 PWA**。拍一餐，让大模型把它拆成**逐项食物清单**，估算每项的重量区间、热量、蛋白质、碳水与脂肪，再勾选、微调并保存到某一天某一餐。它还提供营养目标、健身记录、体重与身体档案，以及一个基于你填写 API Key 的 AI 教练——可以聊训练和饮食，也可以聊任何话题。
 
 ![食刻 · 产品总览](docs/overview.png)
 
-> 总览图沿用 v1.0 的界面排布；v1.1.0 新增的运动记录主页视图、粘贴 AI 识图文字与云同步，v1.2.0 新增应用内「检查更新」，v1.3.0 升级教练为多会话全话题聊天并加入预测追问，最新界面见下方[界面导览](#界面导览)。
+> 总览图沿用 v1.0 的界面排布；v1.1.0 新增的运动记录主页视图、粘贴 AI 识图文字与云同步，v1.2.0 新增应用内「检查更新」，v1.3.0 升级教练为多会话全话题聊天并加入预测追问；网页版 PWA 可在 iPhone 上安装到主屏幕，最新界面见下方[界面导览](#界面导览)。
 
-## 直接安装
+## 在 iPhone 上使用（网页版 PWA）
+
+目前没有 iOS 原生安装包，iPhone 请直接使用网页版 PWA：
+
+**<https://chiang14.github.io/Shike/>**
+
+1. 在 iPhone 上用 **Safari** 打开上面的链接（不要在微信、抖音等内置浏览器里操作）。
+2. 点底部「分享」按钮，向上滑动，选择 **「添加到主屏幕」**，再点「添加」。
+3. 从主屏幕上的「食刻」图标打开，就会以全屏 App 方式运行。首次打开可点「先体验示例」；正式使用请到「我的」填写 AI 服务，并在「账号与云同步」登录。
+4. 已有 Android 记录：在 Android 的「我的 → 账号与云同步」登录并同步，iPhone 上登录同一个账号即可；也可以从 Android 导出 JSON 备份，传到 iPhone 后在网页版导入（照片与 API Key 不随备份迁移）。
+
+**网页版可以填写 API 实现 AI 对话，也可以登录账号同步数据。** AI 识餐、粘贴整理、教练对话与预测追问都可用；在「我的 → AI 服务」选择预设（DeepSeek / 硅基流动 / 阿里云百炼 / OpenAI / OpenRouter）或自定义，填写 API 地址、模型与 API Key，保存后请求由浏览器直接发往你填写的服务商。账号登录沿用同一个 Supabase 项目，可与 Android 版多设备合并同步。
+
+限制：网页版的 API Key 保存在浏览器本地存储中（不是系统 Keystore）；Safari 与主屏幕 App 的本地数据分开保存；没有 App Store 包，不能应用内安装 Android APK；网页版会随站点更新，离线只能查看已缓存内容。完整说明与已知边界见[网页版 PWA 与 iPhone 使用](#网页版-pwa-与-iphone-使用)。
+
+## 直接安装（Android）
 
 - 安装包：[dist/shike-1.3.0.apk](dist/shike-1.3.0.apk)（[GitHub Release v1.3.0](https://github.com/CHIANG14/Shike/releases/tag/v1.3.0)）
 - 版本：`1.3.0`（versionCode 5）
@@ -28,6 +43,7 @@ adb install -r .\dist\shike-1.3.0.apk
 
 | 模块 | 能力 |
 | --- | --- |
+| 网页版 PWA / iPhone | **网页版新增**：<https://chiang14.github.io/Shike/>；用 Safari 打开后可「添加到主屏幕」全屏使用；AI 识餐 / 教练由浏览器直连你填写的模型；支持 Supabase 账号登录与多设备同步；Service Worker 离线缓存应用壳；Android 原生装的 Keystore / 安装更新不适用于网页版 |
 | 今日 | 今日摄入、运动消耗与“还可摄入”环形进度；蛋白质/碳水/脂肪三条进度；快捷识餐与记运动；**今日餐盘在运动记录上方**，运动记录支持日/周/月及周期切换、柱状图和记录列表（日/周/月选项居中） |
 | AI 识餐 | 拍照或相册选图 → 压缩后发给你配置的视觉模型 → **逐项**输出食物、估重区间、热量区间、蛋白质/碳水/脂肪区间与整餐小贴士；可取消勾选、逐项调整；选择餐次后**新建一餐或并入已有餐次** |
 | 粘贴 AI 识图结果 | **v1.1.0 新增**：把其他 AI 识图后给出的食物、估重、热量与营养文字粘贴进来（表格、列表或自然语言），由已配置的对话模型整理为同样的可勾选食物清单；支持未逐项给出的蛋白/脂肪/碳水由 AI 补齐，保留原文误差提醒，保存为新餐或并入已有餐次 |
@@ -178,15 +194,53 @@ v1.0.1 已针对这个报错做了四层修复：
 
 - Android 版本用 **Android Keystore 内的 AES-256-GCM 密钥**加密 API Key 后，写入应用私有 `SharedPreferences`；只把 `••••••••` 加末 4 位的掩码返回给界面，完整 Key 永不回到 JavaScript、不进入导出备份
 - 所有模型请求由原生 `HttpURLConnection` 直接发往你在设置里填写的 API 地址，不经过任何“食刻服务器”，也不跟随重定向
+- 网页版/PWA 没有系统 Keystore：API 地址、模型与 API Key 保存在该站点的浏览器 `localStorage`（Safari 与主屏幕 App 各一份），不写入备份，也不经过食刻服务器；请求从浏览器直接发往你填写的服务商。请只在信任的设备上填写 API Key，并可在服务商后台随时轮换
 - 照片只在你点击“开始 AI 识别”后发送给配置的模型服务；识别用原图在内存中处理，保存时把压缩后的缩略图写入应用私有 IndexedDB，不上传到其他位置
 - API 地址、模型名、设置和 API Key 之外的业务数据都在应用私有目录。导出备份只含饮食/训练/体重/对话等业务数据，**不含照片、API Key 与加密后的 Key**
 - 只有你主动登录账号并开启云同步后，业务数据才会通过 HTTPS 发送到你的 Supabase 项目；餐食照片、API Key 与登录密码不会上传。云同步表按账号开启 RLS，只允许本人访问
-- WebView 侧禁用文件 URL 跨源访问、禁止跳转外部链接；除云同步直接 HTTPS 访问你的 `*.supabase.co` 项目外，其它网页层直接网络请求仍由原生拦截；UI 以本地安全源 `https://appassets.androidplatform.net/assets/www/index.html` 加载，CSP 的 `connect-src` 仅允许 Supabase 项目与本地调试地址
+- WebView 侧禁用文件 URL 跨源访问、禁止跳转外部链接；UI 以本地安全源 `https://appassets.androidplatform.net/assets/www/index.html` 加载。为了让网页版直连任意 OpenAI 兼容 HTTPS 服务，CSP 的 `connect-src` 已放宽为 `'self' https:` 加本地调试地址；Android 原生 `shouldInterceptRequest` 仍只放行 Supabase、GitHub Release 元数据与本地调试主机的网页层请求，其它外联返回 403，AI 请求与更新下载走原生 Bridge，不进入网页网络层
 - 不申请相机、存储、位置、联系人等权限；不集成统计、广告或第三方 SDK
+
+## 网页版 PWA 与 iPhone 使用
+
+### 访问与安装到主屏幕
+
+- 地址：**<https://chiang14.github.io/Shike/>**（GitHub Pages，HTTPS，由 `.github/workflows/pages.yml` 从 `web/` 自动部署）。
+- iPhone：用 **Safari** 打开 → 底部「分享」→「添加到主屏幕」→「添加」；之后从主屏幕图标打开，以独立全屏窗口运行（`display: standalone`、`apple-mobile-web-app-capable`，已适配刘海与底部安全区）。iPhone 的 Safari 不会出现“安装 App”按钮，也不会自动弹安装提示。
+- 安卓/桌面浏览器：Chrome / Edge 等支持安装时，「我的 → 安装到手机」会出现「安装到主屏幕」按钮；其它浏览器按页面卡片提示从菜单添加到主屏幕或安装应用。已作为独立 App 打开时，该卡片自动隐藏。
+- 没有 iOS 原生工程、IPA 或 App Store 包；当前这是唯一的 iPhone 使用方式。Android APK 不能装在 iPhone 上。
+
+### AI 能力：可直接填写 API
+
+- 与 Android 共用同一套「我的 → AI 服务」表单与预设：DeepSeek、硅基流动、阿里云百炼、OpenAI、OpenRouter、自定义；支持测试连接、保存、修改、清除 Key。模型请求由浏览器直接 `fetch` 到所填地址（`POST {base}/chat/completions`，测试连接 `GET {base}/models`），不经过任何中转服务器。
+- 预检确认五家内置服务的浏览器 CORS 均允许来自 GitHub Pages 的请求（DeepSeek / OpenAI 回显来源，其余为 `*`）；CSP `connect-src` 允许任意 HTTPS 地址，因此**自定义 OpenAI 兼容服务也可以填写**，但前提是该服务本身允许浏览器跨域请求（CORS）。
+- 已验证：在部署后的网页里保存真实 DeepSeek 地址 + 一个故意无效的 Key → 请求真实到达 DeepSeek 并返回 401，界面显示「API Key 无效」，说明 CSP、CORS 与应用请求路径均正常；有效 Key 的真实对话仍需你自行填入验证。识餐照片、文字整理、教练多轮、预测追问与 Android 使用同一前端逻辑。
+
+### 账号与云同步
+
+- 登录方式：沿用同一个 Supabase 项目（内置 URL 与 anon publishable key）；支持邮箱注册 / 登录、错误提示、自动合并、多设备新增/修改/删除（墓碑）、退出保留本机、换账号覆盖确认。
+- 与 Android 版登录**同一个账号**即可共享饮食、训练、体重、档案、目标、教练多会话与自定义对话入口；餐食照片与 AI Key 不在同步范围。也可从 Android 导出 JSON 备份 → 传到 iPhone → 网页版「我的 → 数据与隐私 → 导入备份」。
+- 已验证：浏览器 PWA 本地联调环境里用模拟 Supabase 完成注册、退出重登、第二台浏览器登录恢复同一账号数据、双设备工作表合并为 3 条；部署后的 GitHub Pages 页面可直连真实 Supabase Auth 并正确返回「邮箱或密码不正确」（未创建真实测试账号，未重复 v1.1.0 的真实双设备实测）。
+- **Safari 与主屏幕 App 的本地存储彼此独立**：iPhone 上添加到主屏幕后，不会自动带上 Safari 里已有的记录。请先在 Android/Safari 登录并同步，再从主屏幕 App 登录同一账号；或导出备份后到主屏幕 App 导入。
+
+### 离线、更新与存储
+
+- `manifest.webmanifest` 提供名称、独立显示、主题/背景色与 192 / 512 / maskable 图标；另有 180×180 `apple-touch-icon` 与 favicon。图标由仓库内的矢量源 `icons/icon.svg`、`icons/maskable.svg` 渲染，不依赖在线资源。
+- `sw.js` 预缓存应用壳（HTML、CSS、JS、字体/图标与 6 张示例图），导航请求网络优先、离线回退到缓存；同源静态资源缓存优先；跨域 AI、Supabase 与 GitHub 请求不拦截。实测离线重载可正常进入应用。
+- 新版本由 GitHub Pages 部署后，用户重新打开页面会拿到新的 HTML/资产；Service Worker 更新存在生命周期，维护者修改 `web/` 资源时应同步更新 `web/sw.js` 的 `CACHE` 版本号。页面收到新 SW 接管时会提示“网页版已更新，重新打开页面后生效”。
+- 网页版没有「下载并安装 APK」能力：「我的 → 关于与更新 → 检查更新」只对比版本并打开发布页；Android 专属的安装器流程不适用。
+- 离线只能查看/编辑已缓存前端与本地已有数据；AI 请求、云同步、检查更新需要联网。iPhone 上 PWA 的后台定时器会被系统挂起，回到前台会恢复同步，也可在账号卡片点「立即同步」。
+- 浏览器站点数据被清除、换浏览器或换设备时，本地记录不会跟随；请登录云同步或定期导出备份。网页版没有 Android 的 Keystore 保护，也没有原生后台同步与推送。
+
+### 部署与维护
+
+- GitHub Pages 的 Source 已设为 **GitHub Actions**；推送到 `main` 且改动 `web/**` 或 workflow 时，`pages.yml` 自动上传 `web/` 并部署。也可在 Actions 页手动触发 `workflow_dispatch`。
+- 本地调试：`python -m http.server 8123 --directory web` 后访问 `http://127.0.0.1:8123/`（HTTPS 或 localhost 才允许 Service Worker）。
+- GitHub Pages 地址为项目站点子路径 `/Shike/`；清单 `start_url` / `scope`、`sw.js` 注册与缓存路径均为相对路径，换到自定义域名或根路径时可继续工作。
 
 ## 界面导览
 
-五张主界面 + 引导页 + 文字导入流程，完整截图在 [docs/screenshots](docs/screenshots/)。
+五张主界面 + 引导页 + 文字导入流程 + 网页版安装引导，共 22 张；完整截图在 [docs/screenshots](docs/screenshots/)。
 
 | 文件 | 内容 |
 | --- | --- |
@@ -211,6 +265,7 @@ v1.0.1 已针对这个报错做了四层修复：
 | [19-coach-hub.png](docs/screenshots/19-coach-hub.png) | v1.3.0：教练对话首页、默认入口与历史对话 |
 | [20-coach-thread.png](docs/screenshots/20-coach-thread.png) | v1.3.0：全话题聊天、代码块与三项预测追问 |
 | [21-diary-collapsed.png](docs/screenshots/21-diary-collapsed.png) | v1.3.0：每餐默认最多 3 项，点击显示更多 |
+| [22-pwa-install.png](docs/screenshots/22-pwa-install.png) | 网页版：iPhone Safari 的「安装到手机」说明卡片 |
 
 视觉上采用暖纸色底、森林绿主色、青柠黄绿强调色和番茄橙点缀；中文无衬线正文搭配紧凑的数字字体；圆角卡片、细线图标、极少但克制的动效。所有图标、插画与界面代码均为项目内资源，不依赖在线字体或 CDN。
 
@@ -361,6 +416,15 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build-android.ps1 `
 - 安装后的 v1.3.0 正式包在 Android 13 模拟器 WebView 中冒烟通过：今日餐盘在运动记录上方、日/周/月文字居中偏差 ≤0.003 px、饮食每餐 3 项折叠与展开、教练首页四个入口与“随便聊聊”开场白正常，无异常日志
 - 未使用真实付费模型；预测请求与回答均通过本地 OpenAI 兼容模拟服务验证。v1.3.0 新增会话字段的云同步做了合并/墓碑/往返单测，未重新执行真实 Supabase 双设备端到端（v1.1.0 曾完整实测）
 
+**网页版 PWA / iPhone 路径（Chrome 移动仿真 + GitHub Pages + 真实接口连通）**
+
+- 本地 PWA：`Page.getAppManifest` 校验 0 错误（standalone、192/512/maskable 图标、`start_url: ./`）；Service Worker 激活并接管页面；断网后重载仍能进入应用；图标资源可读取
+- 本地 AI：通过「我的 → AI 服务」表单填写 API 地址、模型与 Key，点击测试连接成功并保存到 `shike.preview.api.v1`；教练发“Python 快速排序”得到含围栏代码块的回复与 3 条模型预测追问；CSP 放行后浏览器可直接请求非 Supabase 的模拟 API 域名
+- 本地账号同步：用本地模拟 Supabase（Auth + PostgREST，带 CORS）跑两台独立浏览器：A 注册并上传 10、20 分钟运动 → B 错密码显示「邮箱或密码不正确」→ 正确登录恢复 2 条 → B 新增 30 分钟并同步 → A 拉取合并为 3 条；登录态持久化
+- 部署：GitHub Actions `pages.yml` 成功部署到 <https://chiang14.github.io/Shike/>；Chrome 移动仿真 + iPhone UA 验证 Safari 安装步骤卡片；`Page.getInstallabilityErrors` 返回空数组；在线页面 Service Worker 接管，并实测断网重载
+- 真实接口连通：在部署页面通过应用表单配置真实 DeepSeek 地址 + 故意无效的 Key → 请求真实到达 DeepSeek 并返回 401，界面显示「API Key 无效」；部署页面内调用真实 Supabase Auth，错误密码返回「邮箱或密码不正确」；五家内置服务的 CORS 预检均允许 GitHub Pages 来源
+- 未用真实有效模型 Key；未在部署页面创建真实账号（完整成功登录/同步由本地模拟 Supabase 覆盖）；未在实体 iPhone 上实机操作「添加到主屏幕」
+
 **Android 实机形态（Android 13 / API 33 Google APIs x86_64 模拟器，WHPX）**
 
 - APK 安装、启动、离线资产渲染；Android WebView 中界面与浏览器一致
@@ -374,6 +438,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build-android.ps1 `
 - 没有使用真实服务商的付费 AI API Key；真实的 DeepSeek、OpenAI、硅基流动、百炼、OpenRouter 账号需要你自行填入验证。模拟服务覆盖了标准 OpenAI 兼容请求/响应、401、非食物及 DeepSeek JSON/思考模式的各类边界形态；v1.2.0 在浏览器端、Node 单测与 Android 13 模拟器 WebView 内完成验证（应用内更新使用本地 mock Releases / APK；v1.1.0 曾用真实 Supabase 注册 + 同步）；v1.3.0 在浏览器端、Node 单测与 Android 13 模拟器 WebView 内完成验证，未重跑 v1.0.0 的全部原生端到端流程；最终 APK 已重新构建、确认 `classes.dex` 无 `setWebContentsDebuggingEnabled`、未声明 debuggable，并验证 v2/v3 签名与资源一致
 - v1.1.0 的账号与云同步同时通过了本地 Supabase Auth/PostgREST 模拟服务与真实 Supabase 项目实测（注册、登录、双设备合并、墓碑删除、跨账号 RLS 拦截）；Confirm email 已关闭，未验证邮箱确认链接流程。云同步照片与 API Key 不在同步范围，账号注销 / 改密 / 找回密码暂未提供 App 内页面；Android 端网络白名单放行 `*.supabase.co`、`api.github.com` 与本地调试主机，其它网页层外联仍被拦截
 - v1.2.0 的应用内更新已验证真实的系统安装器调起与 SHA-256 校验（mock Releases），并在 v1.3.0 发布后用真实 GitHub Release 完成了一次“已装 v1.2.0 → 应用内检查 → 下载 → SHA-256 校验 → 系统安装器 → 手动确认 Update → 覆盖升级到 v1.3.0”的实测；起始 v1.2.0 为联调测试构建（开启 WebView 调试、同一签名），安装落盘的是正式 v1.3.0 资产；未测试不同手机厂商的安装器权限页差异；首次从 v1.1.0 升级需手动安装 v1.2.0
+- 网页版 PWA 已在 Chrome 移动仿真（含 iPhone UA）、真实 GitHub Pages 与本地/真实接口连通测试中验证；尚未在实体 iPhone / iPad 上实机测试“添加到主屏幕”及 iOS 独立窗口的长期存储表现；Safari 与主屏幕 App 数据隔离、后台同步受限、无推送/无 Keystore 已列入已知边界；成功登录与多设备同步用本地模拟 Supabase 验证，真实 Supabase 页面只验证错误凭据路径（此前 v1.1.0 已用真实 Supabase 完成注册/登录/双设备）
 - 系统相册路径已实测；**相机拍照**路径走的是 Android 标准 `ACTION_IMAGE_CAPTURE` + 自定义 FileProvider URI 授权，但制作时的无界面模拟器虚拟相机应用自身崩溃/卡顿，未能完成相机拍照取回整条链路。请在带可用相机的真机上复测拍照；若相机应用不可用，代码会尝试回退到系统文件选择器
 - 模拟器为软件渲染，首次冷启动 WebView 可能比真机慢；冷启动后界面正常
 - 营养与热量均为估算，BMI/BMR/TDEE/MET 消耗为公式参考，不构成医疗诊断或个体化处方
@@ -382,22 +447,28 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build-android.ps1 `
 
 ```text
 shike/
+├─ .github/
+│  └─ workflows/pages.yml        推送 web/** 时自动部署 GitHub Pages PWA
 ├─ dist/
 │  └─ shike-1.3.0.apk            可直接安装的签名 APK
 ├─ docs/
 │  ├─ overview.png               产品总览
 │  ├─ 设计说明.md
-│  └─ screenshots/               21 张界面截图
+│  └─ screenshots/               22 张界面截图
 ├─ supabase/
 │  ├─ schema.sql                 云同步表、RLS 策略与 updated_at 触发器
 │  └─ README.md                  项目创建、配置与同步协议说明
 ├─ web/                          离线前端（原生 ES2020 + CSS，无第三方库）
 │  ├─ index.html
+│  ├─ manifest.webmanifest       PWA 名称、独立显示、主题色与图标声明
+│  ├─ sw.js                      Service Worker：应用壳离线缓存
+│  ├─ icons/                     192/512/maskable/apple-touch-icon 与矢量源
 │  ├─ css/app.css
 │  ├─ js/icons.js                手写 SVG 线性图标
 │  ├─ js/native.js               NutriNative Promise 桥与浏览器预览回退
 │  ├─ js/data.js                 数据模型/计算/AI 解析/备份/多设备合并
 │  ├─ js/app.js                  页面、交互、表单、教练、扫描与云同步状态机
+│  ├─ js/pwa.js                  浏览器/PWA：SW 注册、安装提示、iOS 检测
 │  └─ assets/sample/             6 张 Unsplash 示例图 + CREDITS.md
 ├─ android/
 │  ├─ AndroidManifest.xml
@@ -416,6 +487,8 @@ shike/
 
 - 默认仍是本地优先应用：不登录时没有账号、数据只在本机，卸载会删除本地记录（请先导出备份）；登录后业务数据会保存到 Supabase 云端账号，可通过邮箱 + 密码在多设备间合并
 - 云同步不包含餐食照片与 AI API Key；同步为“自动触发 + 60 秒软轮询 + 回到前台/恢复网络触发”，不是实时推送；冲突按更新时间较新者胜出（极端同时编辑同一记录可能保留其中一方）；暂未提供 App 内改密、找回密码、注销账号页面
+- iPhone 目前只有网页版 PWA，没有原生 iOS App / App Store 包；网页版没有系统 Keystore，API Key 保存在该站点浏览器的 `localStorage`；Safari 与主屏幕 App 的本地数据分开保存；离线只能看已缓存内容，AI、云同步与检查更新需联网；后台同步受 iOS 节流；网页版不能应用内安装 APK
+- 网页版直接请求模型服务依赖服务商 CORS（已探测五家内置预设支持，自定义服务需自行确认）；真实付费 Key 的完整对话/识图仍需你填入验证；未在实体 iPhone 上实机测试添加到主屏幕
 - 应用内更新需要用户确认系统安装器，不能静默安装；首次更新需允许安装未知应用；依赖 GitHub Releases 最新发布与 SHA-256 digest；从 v1.2.0 起可应用内升级到 v1.3.0；v1.1.0 及更早版本仍需先手动安装一次 v1.2.0
 - 备份不含餐食照片；照片只存在本机 IndexedDB
 - 识餐、教练共用一个 OpenAI 兼容服务与同一把 Key；暂不支持为两者分别选不同服务商
