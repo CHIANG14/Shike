@@ -1,0 +1,13 @@
+# local build + test scratch
+.devtools/
+android/.build/
+*.idsig
+node_modules/
+
+# local signing key (tools/build-android.ps1 regenerates it when missing)
+tools/*.keystore
+
+# editor / OS noise
+.DS_Store
+Thumbs.db
+*.log

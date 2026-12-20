@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="paper">#F6F1E7</color>
+    <color name="nav_bar">#FAF7EF</color>
+    <color name="forest">#1D4B3A</color>
+    <color name="lime">#D8F171</color>
+    <color name="ic_launcher_background">#173F32</color>
+</resources>
