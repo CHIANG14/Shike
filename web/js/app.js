@@ -424,13 +424,14 @@
   }
   function aboutCardHTML() {
     const u = ui.update;
+    const nativeApp = Nutri.isNative();
     let line = '';
     if (u.error) line = '<p class="about-update-msg error">' + ic('alert', 13) + ' ' + SH.esc(u.error) + '</p>';
     else if (u.lastChecked && !u.checking) line = '<p class="about-update-msg">' + ic('check', 13) + ' 上次检查：' + syncTimeLabel(u.lastChecked) + ' · ' + (u.hasUpdate ? '发现新版本 v' + SH.esc(u.latestVersion) : '已是最新版本') + '</p>';
     return '<section class="info-card about-card"><div class="card-head"><div><p class="kicker">ABOUT SHIKE</p><h3>关于与更新</h3></div><span class="local-badge">v' + SH.esc(SH.APP_VERSION) + '</span></div>' +
-      '<div class="about-row"><span class="about-icon">' + ic('sprout', 21) + '</span><div><strong>食刻 Shike</strong><small>当前版本 ' + SH.esc(SH.APP_VERSION) + ' · Android 8.0+</small></div></div>' +
+      '<div class="about-row"><span class="about-icon">' + ic('sprout', 21) + '</span><div><strong>食刻 Shike</strong><small>当前版本 ' + SH.esc(SH.APP_VERSION) + (nativeApp ? ' · Android 8.0+' : ' · 网页版 PWA') + '</small></div></div>' +
       '<button type="button" class="btn-secondary btn-block" data-action="check-update"' + (u.checking ? ' disabled' : '') + '>' + (u.checking ? '<span class="spinner small"></span> 正在检查更新…' : ic('refresh', 16) + ' 检查更新') + '</button>' + line +
-      '<p class="card-note">从 GitHub Releases 检查新版本。下载后会校验 SHA-256，并交给系统安装器；需要你确认安装，不能静默更新。</p></section>';
+      '<p class="card-note">' + (nativeApp ? '从 GitHub Releases 检查新版本。下载后会校验 SHA-256，并交给系统安装器；需要你确认安装，不能静默更新。' : '网页版会随站点更新；也可以前往 GitHub Releases 查看 Android 安装包。') + '</p></section>';
   }
   async function checkForUpdate() {
     if (ui.update.checking) return;
@@ -482,7 +483,7 @@
       '<div id="updateStatus" class="connection-status" role="status" aria-live="polite"></div>',
       native
         ? '<div class="sheet-actions"><button type="button" class="btn-secondary" data-action="close-sheet">稍后</button><button type="button" class="btn-primary" id="updateDownloadBtn" data-action="download-update">' + ic('download', 17) + ' 下载并安装</button></div><p class="update-footnote">首次更新时系统可能要求允许「食刻」安装未知应用；授权后回到本页点「授权后安装」。</p>'
-        : '<div class="sheet-actions"><button type="button" class="btn-secondary" data-action="close-sheet">稍后</button><a class="btn-primary update-link-btn" href="' + SH.esc(info.htmlUrl) + '" target="_blank" rel="noopener">打开发布页</a></div><p class="update-footnote">当前是浏览器预览，不能直接安装 APK；Android 版可一键下载并安装。</p>'
+        : '<div class="sheet-actions"><button type="button" class="btn-secondary" data-action="close-sheet">稍后</button><a class="btn-primary update-link-btn" href="' + SH.esc(info.htmlUrl) + '" target="_blank" rel="noopener">打开发布页</a></div><p class="update-footnote">网页版不能直接安装 APK；Android 版可一键下载并安装，也可以打开发布页查看本次更新。</p>'
     ].join('');
     openSheet('update', html);
   }
@@ -1497,6 +1498,24 @@
       stats + workoutChartHTML(v) + list + '</div>' +
       '<p class="home-workout-note">' + ic('info', 12) + ' 点任意一条可删除；日 / 周 / 月消耗按所选周期的记录值汇总。</p></section>';
   }
+  function pwaCardHTML() {
+    if (Nutri.isNative()) return '';
+    const pwa = window.ShikePWA || {};
+    const isStandalone = pwa.isStandalone || (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || window.navigator.standalone === true;
+    if (isStandalone) return '';
+    const ios = pwa.isIOS || /iphone|ipad|ipod/i.test(navigator.userAgent || '');
+    const canInstall = !!(pwa.canPromptInstall && pwa.canPromptInstall());
+    let body;
+    if (ios) {
+      body = '<ol class="pwa-steps"><li>用 <strong>Safari</strong> 打开此页（不要在微信、抖音等内置浏览器里操作）。</li><li>点底部 <strong>分享</strong> 按钮，向上滑动，选择 <strong>「添加到主屏幕」</strong>。</li><li>从主屏幕上的「食刻」图标打开，就会以全屏 App 方式运行。</li></ol>' +
+        '<p class="card-note">Safari 与主屏幕 App 的本机数据分开保存，建议先登录同一个账号同步；也可以导出备份后再导入。网页版会自动更新，不能应用内安装 Android 的 APK。</p>';
+    } else if (canInstall) {
+      body = '<p class="card-note">安装后可以像 App 一样从桌面或主屏幕全屏打开，离线时也能查看记录。</p><button type="button" class="btn-secondary btn-block" data-action="pwa-install">' + ic('download', 17) + ' 安装到主屏幕</button>';
+    } else {
+      body = '<p class="card-note">在浏览器菜单中选择「安装应用」或「添加到主屏幕」，即可像 App 一样全屏使用。iPhone 请用 Safari：底部分享 → 添加到主屏幕。</p>';
+    }
+    return '<section class="info-card pwa-card"><div class="card-head"><div><p class="kicker">INSTALL WEB APP</p><h3>安装到手机</h3></div><span class="local-badge">' + ic('download', 12) + ' PWA</span></div>' + body + '</section>';
+  }
   function profileHTML() {
     const p = state.profile;
     const sexLabel = p.sex === 'male' ? '男' : p.sex === 'female' ? '女' : '其他';
@@ -1521,6 +1540,7 @@
       '<div class="data-actions"><button type="button" data-action="export-data">' + ic('download', 19) + '<span><strong>导出备份</strong><small>保存为 JSON 文件</small></span></button><button type="button" data-action="trigger-import">' + ic('upload', 18) + '<span><strong>导入备份</strong><small>恢复本地记录</small></span></button></div>',
       '<p class="card-note">备份包含饮食、训练、体重与教练对话，不包含餐食照片和 API Key。导入备份会覆盖当前记录。</p>',
       '<button type="button" class="danger-link" data-action="clear-all">' + ic('trash', 16) + (cloud.auth ? ' 清空本机与云端记录' : ' 清空所有本地记录') + '</button></section>',
+      pwaCardHTML(),
       aboutCardHTML(),
       '<p class="footnote">食刻 ' + SH.APP_VERSION + ' · 好好吃饭，刚刚好。<br>营养与运动数据为 AI 估算或手动填写，仅供日常参考，不替代医生、注册营养师或教练的专业意见。</p>',
       '</div>'
@@ -1735,7 +1755,7 @@
       '<div id="connectionStatus" class="connection-status" role="status" aria-live="polite"></div>',
       '<p class="form-error" hidden></p>',
       '<div class="sheet-actions"><button type="button" class="btn-secondary" data-action="test-connection">测试连接</button><button type="submit" class="btn-primary">保存设置</button></div>',
-      '<div class="privacy-note"><span>' + ic('lock', 17) + '</span><p>' + (isNativeApp ? 'API Key 使用 Android Keystore 加密后保存在本机，不写入备份，也不会发送给食刻。' : '当前是浏览器预览，密钥保存在此浏览器的本地存储中；Android 版本会使用系统 Keystore 加密。') + '识餐和对话请求由 App 直接发送到你填写的 API 地址。</p></div>',
+      '<div class="privacy-note"><span>' + ic('lock', 17) + '</span><p>' + (isNativeApp ? 'API Key 使用 Android Keystore 加密后保存在本机，不写入备份，也不会发送给食刻。' : '网页版/主屏幕 App 会把密钥保存在当前浏览器存储中，不写入备份，也不会发送给食刻；Android 版使用系统 Keystore 加密。若从 Safari 添加到主屏幕，Safari 与主屏幕 App 的本地数据分开保存。') + '识餐和对话请求由 App 直接发送到你填写的 API 地址。</p></div>',
       '</form>'
     ].join('');
   }
@@ -2614,6 +2634,11 @@
       case 'check-update': await checkForUpdate(); return;
       case 'download-update': await handleUpdateInstall(); return;
       case 'open-settings': openSettingsSheet(); return;
+      case 'pwa-install': {
+        const pwa = window.ShikePWA;
+        if (pwa && pwa.promptInstall) { const accepted = await pwa.promptInstall(); if (accepted) toast('已开始安装到主屏幕'); }
+        return;
+      }
       case 'close-sheet': closeSheet(); return;
       case 'choose-photo': openPhotoPicker(); return;
       case 'open-paste-ai': openPasteSheet(); return;
@@ -2724,6 +2749,8 @@
     $('#importInput').addEventListener('change', (e) => { handleImportFile(e.target.files && e.target.files[0], e.target); });
     window.addEventListener('online', () => { if (cloud.auth) scheduleCloudSync(900); });
     document.addEventListener('visibilitychange', () => { if (!document.hidden && cloud.auth) scheduleCloudSync(700); });
+    window.addEventListener('shike-pwa-installchange', () => { if (ui.tab === 'profile' && !ui.sheet) render(); });
+    window.addEventListener('shike-pwa-updated', () => { toast('网页版已更新，重新打开页面后生效'); });
     setInterval(() => {
       if (!document.hidden && cloud.auth && cloudConfigured() && !cloudSyncInFlight && !cloudSyncTimer) syncCloudNow({ silent: true });
     }, 60000);
