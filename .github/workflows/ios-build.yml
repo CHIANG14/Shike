@@ -11,7 +11,8 @@ on:
 
 jobs:
   build-ios:
-    runs-on: macos-latest
+    # 使用 macos-15-intel 避开 GitHub 免费 macOS arm64 资源池排队拥堵；Xcode 仍可正常交叉编译真机 arm64 iOS 包
+    runs-on: macos-15-intel
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -31,6 +32,7 @@ jobs:
             -scheme Shike \
             -configuration Release \
             -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
             -derivedDataPath build \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
