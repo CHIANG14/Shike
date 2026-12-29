@@ -13,7 +13,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png?v=2">
   <link rel="icon" type="image/png" sizes="32x32" href="icons/icon-32.png?v=2">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https: http://127.0.0.1:* http://localhost:* http://10.0.2.2:*; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https: http://127.0.0.1:* http://localhost:* http://10.0.2.2:*; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
   <title>食刻 · 好好吃饭，刚刚好</title>
   <link rel="stylesheet" href="css/app.css">
 </head>
@@ -25,11 +25,9 @@
   <div id="toastRoot" class="toast-root" aria-live="polite" aria-atomic="false"></div>
   <input id="cameraInput" type="file" accept="image/*" capture="environment" hidden>
   <input id="galleryInput" type="file" accept="image/*" hidden>
+  <input id="labelInput" type="file" accept="image/*" hidden>
+  <input id="workoutImageInput" type="file" accept="image/*" hidden>
   <input id="importInput" type="file" accept="application/json,.json" hidden>
-  <script src="js/icons.js"></script>
-  <script src="js/native.js"></script>
-  <script src="js/data.js"></script>
-  <script src="js/app.js"></script>
-  <script src="js/pwa.js"></script>
+  <script type="module" src="js/main.js"></script>
 </body>
 </html>

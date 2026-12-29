@@ -3,12 +3,16 @@ package com.shike.app;
 import android.app.Activity;
 import android.content.ClipData;
 import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.MediaStore;
 import android.provider.Settings;
+import android.util.Base64;
 import android.view.View;
 import android.view.Window;
 import android.webkit.JavascriptInterface;
@@ -23,12 +27,14 @@ import android.webkit.WebViewClient;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.SocketTimeoutException;
@@ -39,12 +45,15 @@ import java.security.MessageDigest;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * A deliberately small WebView shell. The offline UI lives in assets/www;
- * network requests, encrypted credentials and file dialogs live here.
+ * Shike v2.0.0 WebView shell: offline ES module UI, dual-slot Keystore AES-GCM credentials,
+ * native HTTP + SSE streaming, Health Connect, home-screen widget, gentle local reminders,
+ * multi-format export and Android Share Intent image receiver.
  */
 public class MainActivity extends Activity {
     private static final String START_URL = "https://appassets.androidplatform.net/assets/www/index.html";
@@ -53,6 +62,7 @@ public class MainActivity extends Activity {
     private static final int REQ_FILE_CHOOSER = 4101;
     private static final int REQ_CAMERA = 4102;
     private static final int REQ_SAVE_BACKUP = 4103;
+    private static final int REQ_NOTIF_PERM = 4108;
     private static final int MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
     private static final int MAX_REQUEST_BYTES = 6 * 1024 * 1024;
     private static final long MAX_UPDATE_BYTES = 40L * 1024 * 1024;
@@ -65,7 +75,22 @@ public class MainActivity extends Activity {
     private Uri cameraOutputUri;
     private File cameraOutputFile;
     private String pendingBackupId;
-    private String pendingBackupJson;
+    private String pendingBackupContent;
+    private final ConcurrentHashMap<String, StreamHandle> activeStreams = new ConcurrentHashMap<>();
+
+    private final Object shareLock = new Object();
+    private String pendingSharedImageDataUrl;
+    private String pendingSharedAction;
+
+    private static final class StreamHandle {
+        final AtomicBoolean cancelled = new AtomicBoolean(false);
+        volatile HttpURLConnection conn;
+        void abort() {
+            cancelled.set(true);
+            HttpURLConnection c = conn;
+            if (c != null) { try { c.disconnect(); } catch (Exception ignored) { } }
+        }
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -97,16 +122,92 @@ public class MainActivity extends Activity {
         s.setLoadWithOverviewMode(false);
         s.setMediaPlaybackRequiresUserGesture(true);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
-        s.setUserAgentString(s.getUserAgentString() + " ShikeAndroid/1.0");
-      webView.setWebViewClient(new LocalAssetClient());
-      webView.setWebChromeClient(new FileChooserClient());
-      webView.addJavascriptInterface(new Bridge(), "NutriNative");
-      setContentView(webView);
+        s.setUserAgentString(s.getUserAgentString() + " ShikeAndroid/2.0");
+        webView.setWebViewClient(new LocalAssetClient());
+        webView.setWebChromeClient(new FileChooserClient());
+        webView.addJavascriptInterface(new Bridge(), "NutriNative");
+        setContentView(webView);
+
+        handleIncomingIntent(getIntent());
 
         if (savedInstanceState != null && webView.restoreState(savedInstanceState) != null) {
-            // restored the page and its DOM state
+            // restored
         } else {
             webView.loadUrl(START_URL);
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleIncomingIntent(intent);
+    }
+
+    private void handleIncomingIntent(Intent intent) {
+        if (intent == null) return;
+        String quickAction = intent.getStringExtra("shike_action");
+        if (quickAction != null && !quickAction.isEmpty()) {
+            synchronized (shareLock) { pendingSharedAction = quickAction; }
+            notifySharedIncoming();
+            return;
+        }
+        String action = intent.getAction();
+        String type = intent.getType();
+        if (Intent.ACTION_SEND.equals(action) && type != null && type.startsWith("image/")) {
+            final Uri uri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+            if (uri != null) {
+                executor.execute(() -> {
+                    String dataUrl = readAndCompressSharedImage(uri);
+                    if (dataUrl != null) {
+                        synchronized (shareLock) { pendingSharedImageDataUrl = dataUrl; }
+                        notifySharedIncoming();
+                    }
+                });
+            }
+        }
+    }
+
+    private void notifySharedIncoming() {
+        runOnUiThread(() -> {
+            WebView w = webView;
+            if (w != null) w.evaluateJavascript("window.dispatchEvent(new Event('shike-shared-incoming'));", null);
+        });
+    }
+
+    private String readAndCompressSharedImage(Uri uri) {
+        try {
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            try (InputStream in = getContentResolver().openInputStream(uri)) {
+                if (in == null) return null;
+                BitmapFactory.decodeStream(in, null, bounds);
+            }
+            int sample = 1;
+            int maxDim = Math.max(bounds.outWidth, bounds.outHeight);
+            while (maxDim / sample > 1400) sample *= 2;
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inSampleSize = sample;
+            Bitmap bmp;
+            try (InputStream in = getContentResolver().openInputStream(uri)) {
+                if (in == null) return null;
+                bmp = BitmapFactory.decodeStream(in, null, opts);
+            }
+            if (bmp == null) return null;
+            int w = bmp.getWidth(), h = bmp.getHeight();
+            int targetMax = 1280;
+            if (Math.max(w, h) > targetMax) {
+                float ratio = (float) targetMax / Math.max(w, h);
+                Bitmap scaled = Bitmap.createScaledBitmap(bmp, Math.max(1, Math.round(w * ratio)), Math.max(1, Math.round(h * ratio)), true);
+                if (scaled != bmp) bmp.recycle();
+                bmp = scaled;
+            }
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            bmp.compress(Bitmap.CompressFormat.JPEG, 82, baos);
+            bmp.recycle();
+            return "data:image/jpeg;base64," + Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP);
+        } catch (Exception e) {
+            return null;
         }
     }
 
@@ -142,6 +243,8 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        for (StreamHandle h : activeStreams.values()) h.abort();
+        activeStreams.clear();
         if (fileChooserCallback != null) {
             fileChooserCallback.onReceiveValue(null);
             fileChooserCallback = null;
@@ -168,10 +271,6 @@ public class MainActivity extends Activity {
         });
     }
 
-    // ---------------------------------------------------------------------
-    // Local asset origin: https://appassets.androidplatform.net/assets/www/...
-    // A secure origin gives IndexedDB and strict CSP the behaviour they expect.
-    // ---------------------------------------------------------------------
     private final class LocalAssetClient extends WebViewClient {
         @Override
         public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
@@ -194,30 +293,23 @@ public class MainActivity extends Activity {
                 }
                 return textResponse(404, "Not found");
             }
-            String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase();
-            // Cloud sync is the only direct web-layer network path: Supabase Auth + PostgREST over HTTPS.
-            // Local hosts are allowed for browser/emulator development. Everything else stays blocked.
+            String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
             if ("https".equalsIgnoreCase(scheme) && (host.equals("supabase.co") || host.endsWith(".supabase.co"))) return null;
             if ("https".equalsIgnoreCase(scheme) && host.equals("api.github.com")) return null;
+            if ("https".equalsIgnoreCase(scheme) && host.equals("world.openfoodfacts.org")) return null;
             if (("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)) &&
                 ("127.0.0.1".equals(host) || "localhost".equals(host) || "10.0.2.2".equals(host))) return null;
             if ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)) {
-                // Model traffic and all other network access go through the native Bridge.
                 return textResponse(403, "Network requests are handled natively");
             }
             return null;
         }
 
         @Override
-        public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-            return true;
-        }
-
+        public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) { return true; }
         @Override
         @SuppressWarnings("deprecation")
-        public boolean shouldOverrideUrlLoading(WebView view, String url) {
-            return true;
-        }
+        public boolean shouldOverrideUrlLoading(WebView view, String url) { return true; }
     }
 
     private static Map<String, String> securityHeaders() {
@@ -238,7 +330,7 @@ public class MainActivity extends Activity {
         if (lower.endsWith(".html") || lower.endsWith(".htm")) return "text/html";
         if (lower.endsWith(".css")) return "text/css";
         if (lower.endsWith(".js") || lower.endsWith(".mjs")) return "application/javascript";
-        if (lower.endsWith(".json")) return "application/json";
+        if (lower.endsWith(".json") || lower.endsWith(".webmanifest")) return "application/json";
         if (lower.endsWith(".webp")) return "image/webp";
         if (lower.endsWith(".png")) return "image/png";
         if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
@@ -253,15 +345,10 @@ public class MainActivity extends Activity {
                 || mime.equals("image/svg+xml") ? "UTF-8" : null;
     }
 
-    // ---------------------------------------------------------------------
-    // Camera / file picker
-    // ---------------------------------------------------------------------
     private final class FileChooserClient extends WebChromeClient {
         @Override
         public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
-            if (fileChooserCallback != null) {
-                fileChooserCallback.onReceiveValue(null);
-            }
+            if (fileChooserCallback != null) fileChooserCallback.onReceiveValue(null);
             fileChooserCallback = callback;
             cameraOutputUri = null;
             cameraOutputFile = null;
@@ -282,7 +369,6 @@ public class MainActivity extends Activity {
                 } catch (Exception e) {
                     cameraOutputUri = null;
                     cameraOutputFile = null;
-                    // No usable camera app: fall through to the system picker.
                 }
             }
             try {
@@ -315,9 +401,8 @@ public class MainActivity extends Activity {
             cameraOutputFile = null;
             Uri[] result = null;
             if (resultCode == RESULT_OK && uri != null && file != null && file.exists() && file.length() > 0) {
-                result = new Uri[] { uri };
+                result = new Uri[]{uri};
             } else if (file != null) {
-                //noinspection ResultOfMethodCallIgnored
                 file.delete();
             }
             if (cb != null) cb.onReceiveValue(result);
@@ -334,28 +419,25 @@ public class MainActivity extends Activity {
                     uris = new Uri[clip.getItemCount()];
                     for (int i = 0; i < clip.getItemCount(); i++) uris[i] = clip.getItemAt(i).getUri();
                 } else if (data.getData() != null) {
-                    uris = new Uri[] { data.getData() };
+                    uris = new Uri[]{data.getData()};
                 }
             }
             cb.onReceiveValue(uris);
             return;
         }
         if (requestCode == REQ_SAVE_BACKUP) {
-            handleBackupResult(resultCode, data);
+            handleExportResult(resultCode, data);
         }
     }
 
-    // ---------------------------------------------------------------------
-    // Backup export via ACTION_CREATE_DOCUMENT (no storage permission needed)
-    // ---------------------------------------------------------------------
-    private void handleBackupResult(int resultCode, Intent data) {
+    private void handleExportResult(int resultCode, Intent data) {
         final String callbackId = pendingBackupId;
-        final String json = pendingBackupJson;
+        final String content = pendingBackupContent;
         pendingBackupId = null;
-        pendingBackupJson = null;
+        pendingBackupContent = null;
         if (callbackId == null) return;
         if (resultCode != RESULT_OK || data == null || data.getData() == null) {
-            callbackError(callbackId, false);
+            callbackError(callbackId, true);
             return;
         }
         final Uri uri = data.getData();
@@ -363,14 +445,14 @@ public class MainActivity extends Activity {
             JSONObject payload = new JSONObject();
             try (OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
                 if (out == null) throw new IOException("无法打开目标文件");
-                out.write(json.getBytes(StandardCharsets.UTF_8));
+                out.write(content.getBytes(StandardCharsets.UTF_8));
                 out.flush();
                 payload.put("ok", true);
                 payload.put("path", "已保存到你选择的位置");
             } catch (Exception e) {
                 try {
                     payload.put("ok", false);
-                    payload.put("error", "写入备份失败：" + safeMessage(e));
+                    payload.put("error", "写入文件失败：" + safeMessage(e));
                 } catch (Exception ignored) { }
             }
             deliver(callbackId, payload);
@@ -387,14 +469,12 @@ public class MainActivity extends Activity {
         deliver(callbackId, payload);
     }
 
-    // ---------------------------------------------------------------------
-    // JavaScript bridge
-    // ---------------------------------------------------------------------
     public final class Bridge {
         @JavascriptInterface
-        public String getApiMeta() {
-            return configStore.metaJson();
-        }
+        public String getPlatform() { return "android"; }
+
+        @JavascriptInterface
+        public String getApiMeta() { return configStore.metaJson(); }
 
         @JavascriptInterface
         public void saveApiConfig(final String callbackId, final String configJson) {
@@ -402,8 +482,15 @@ public class MainActivity extends Activity {
                 JSONObject out = new JSONObject();
                 try {
                     JSONObject in = new JSONObject(configJson == null ? "{}" : configJson);
-                    JSONObject meta = configStore.saveConfig(in.optString("baseUrl", ""), in.optString("apiKey", ""),
-                            in.optString("model", ""), in.optString("visionModel", ""));
+                    JSONObject meta = configStore.saveConfig(
+                            in.optString("baseUrl", ""),
+                            in.optString("apiKey", ""),
+                            in.optString("model", ""),
+                            in.optString("visionModel", ""),
+                            in.optBoolean("visionSeparate", false),
+                            in.optString("visionBaseUrl", ""),
+                            in.optString("visionApiKey", "")
+                    );
                     out.put("ok", true);
                     out.put("meta", meta);
                 } catch (ApiConfigStore.ConfigException e) {
@@ -416,12 +503,15 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void clearApiKey(final String callbackId) {
+        public void clearApiKey(final String callbackId) { clearApiKeySlot(callbackId, "chat"); }
+
+        @JavascriptInterface
+        public void clearApiKeySlot(final String callbackId, final String slot) {
             executor.execute(() -> {
                 JSONObject out = new JSONObject();
                 try {
                     out.put("ok", true);
-                    out.put("meta", configStore.clearKey());
+                    out.put("meta", configStore.clearKeySlot(slot));
                 } catch (Exception e) {
                     errorOut(out, "移除密钥失败，请重试。", null);
                 }
@@ -435,9 +525,12 @@ public class MainActivity extends Activity {
                 JSONObject out = new JSONObject();
                 try {
                     JSONObject in = new JSONObject(configJson == null ? "{}" : configJson);
+                    String slot = in.optString("slot", "chat");
                     String baseUrl = ApiConfigStore.normalizeBaseUrl(in.optString("baseUrl", ""));
                     String suppliedKey = in.optString("apiKey", "").trim();
-                    String key = suppliedKey.isEmpty() ? configStore.readKey() : suppliedKey;
+                    String key = suppliedKey.isEmpty()
+                            ? ("vision".equals(slot) ? configStore.readVisionKey() : configStore.readKey())
+                            : suppliedKey;
                     HttpResult http = httpCall(baseUrl + "/models", "GET", key, null, 15000);
                     if (!http.transportOk) {
                         out.put("ok", false).put("status", 0).put("code", http.code).put("error", http.error);
@@ -476,11 +569,12 @@ public class MainActivity extends Activity {
                         deliver(callbackId, out);
                         return;
                     }
-                    String baseUrl = configStore.getBaseUrl();
+                    String baseUrl = configStore.getEndpointBaseUrl(kind);
                     String key;
-                    try { key = configStore.readKey(); }
+                    try { key = configStore.readKeyForKind(kind); }
                     catch (ApiConfigStore.ConfigException e) {
-                        if (!configStore.hasStoredKey()) errorOut(out, "还没有配置 AI 服务，请先填写 API Key。", "NOT_CONFIGURED");
+                        boolean hasKey = "vision".equals(kind) && configStore.isVisionSeparate() ? configStore.hasStoredVisionKey() : configStore.hasStoredKey();
+                        if (!hasKey) errorOut(out, "还没有配置 AI 服务，请先填写 API Key。", "NOT_CONFIGURED");
                         else errorOut(out, e.getMessage(), "KEY_UNREADABLE");
                         deliver(callbackId, out);
                         return;
@@ -506,6 +600,237 @@ public class MainActivity extends Activity {
                 }
                 deliver(callbackId, out);
             });
+        }
+
+        @JavascriptInterface
+        public void aiRequestStream(final String streamId, final String kind, final String bodyJson) {
+            final StreamHandle handle = new StreamHandle();
+            activeStreams.put(streamId, handle);
+            executor.execute(() -> {
+                HttpURLConnection conn = null;
+                StringBuilder fullText = new StringBuilder();
+                StringBuilder fullReasoning = new StringBuilder();
+                String finishReason = "";
+                try {
+                    String baseUrl = configStore.getEndpointBaseUrl(kind);
+                    String key = configStore.readKeyForKind(kind);
+                    if (baseUrl.isEmpty()) throw new ApiConfigStore.ConfigException("还没有配置 AI 服务，请先填写 API Key。");
+
+                    URL url = new URL(baseUrl + "/chat/completions");
+                    conn = (HttpURLConnection) url.openConnection();
+                    handle.conn = conn;
+                    conn.setInstanceFollowRedirects(false);
+                    conn.setRequestMethod("POST");
+                    conn.setConnectTimeout(15000);
+                    conn.setReadTimeout(90000);
+                    conn.setRequestProperty("Accept", "text/event-stream, application/json");
+                    conn.setRequestProperty("User-Agent", "ShikeAndroid/2.0");
+                    conn.setRequestProperty("Authorization", "Bearer " + key);
+                    conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                    conn.setDoOutput(true);
+                    byte[] bytes = bodyJson.getBytes(StandardCharsets.UTF_8);
+                    conn.setFixedLengthStreamingMode(bytes.length);
+                    try (OutputStream out = conn.getOutputStream()) { out.write(bytes); out.flush(); }
+
+                    int status = conn.getResponseCode();
+                    if (status < 200 || status >= 300) {
+                        String errBody = readLimited(conn.getErrorStream(), 8192);
+                        JSONObject err = new JSONObject();
+                        err.put("type", "error").put("status", status).put("error", "服务返回 HTTP " + status).put("body", shorten(errBody, 3000));
+                        deliverStream(streamId, err);
+                        return;
+                    }
+                    String ct = conn.getContentType();
+                    if (ct != null && ct.toLowerCase(Locale.ROOT).contains("application/json")) {
+                        String raw = readLimited(conn.getInputStream(), MAX_RESPONSE_BYTES);
+                        JSONObject j = new JSONObject(raw);
+                        JSONArray choices = j.optJSONArray("choices");
+                        if (choices != null && choices.length() > 0) {
+                            JSONObject c0 = choices.getJSONObject(0);
+                            JSONObject msg = c0.optJSONObject("message");
+                            if (msg != null) {
+                                String content = msg.optString("content", "");
+                                String reason = msg.optString("reasoning_content", "");
+                                fullText.append(content);
+                                fullReasoning.append(reason);
+                                if (!content.isEmpty()) {
+                                    JSONObject d = new JSONObject();
+                                    d.put("type", "delta").put("text", content).put("reasoning", reason);
+                                    deliverStream(streamId, d);
+                                }
+                            }
+                            finishReason = c0.optString("finish_reason", "");
+                        }
+                        JSONObject done = new JSONObject();
+                        done.put("type", "done").put("status", status).put("text", fullText.toString()).put("reasoning", fullReasoning.toString()).put("finishReason", finishReason).put("aborted", false);
+                        deliverStream(streamId, done);
+                        return;
+                    }
+
+                    try (BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+                        String line;
+                        while (!handle.cancelled.get() && (line = br.readLine()) != null) {
+                            String trimmed = line.trim();
+                            if (!trimmed.startsWith("data:")) continue;
+                            String payload = trimmed.substring(5).trim();
+                            if (payload.isEmpty() || "[DONE]".equals(payload)) break;
+                            try {
+                                JSONObject obj = new JSONObject(payload);
+                                if (obj.has("error")) {
+                                    JSONObject eo = obj.optJSONObject("error");
+                                    String em = eo != null ? eo.optString("message", "模型返回错误") : obj.optString("error", "模型返回错误");
+                                    JSONObject err = new JSONObject();
+                                    err.put("type", "error").put("status", status).put("code", "PROVIDER_ERROR").put("error", em);
+                                    deliverStream(streamId, err);
+                                    return;
+                                }
+                                JSONArray choices = obj.optJSONArray("choices");
+                                if (choices == null || choices.length() == 0) continue;
+                                JSONObject c0 = choices.getJSONObject(0);
+                                String fr = c0.optString("finish_reason", "");
+                                if (!fr.isEmpty() && !"null".equals(fr)) finishReason = fr;
+                                JSONObject delta = c0.optJSONObject("delta");
+                                if (delta == null) delta = c0.optJSONObject("message");
+                                if (delta == null) continue;
+                                String dt = delta.isNull("content") ? "" : delta.optString("content", "");
+                                String dr = delta.isNull("reasoning_content") ? "" : delta.optString("reasoning_content", "");
+                                if (!dt.isEmpty() || !dr.isEmpty()) {
+                                    fullText.append(dt);
+                                    fullReasoning.append(dr);
+                                    JSONObject ev = new JSONObject();
+                                    ev.put("type", "delta").put("text", dt).put("reasoning", dr);
+                                    deliverStream(streamId, ev);
+                                }
+                            } catch (Exception ignored) { }
+                        }
+                    }
+                    JSONObject done = new JSONObject();
+                    done.put("type", "done").put("status", status)
+                            .put("text", fullText.toString())
+                            .put("reasoning", fullReasoning.toString())
+                            .put("finishReason", finishReason)
+                            .put("aborted", handle.cancelled.get());
+                    deliverStream(streamId, done);
+                } catch (Exception e) {
+                    if (handle.cancelled.get()) {
+                        JSONObject done = new JSONObject();
+                        try {
+                            done.put("type", "done").put("status", 200).put("text", fullText.toString()).put("reasoning", fullReasoning.toString()).put("finishReason", "stop").put("aborted", true);
+                            deliverStream(streamId, done);
+                        } catch (Exception ignored) { }
+                    } else {
+                        JSONObject err = new JSONObject();
+                        try {
+                            String code = (e instanceof SocketTimeoutException) ? "TIMEOUT" : (e instanceof ApiConfigStore.ConfigException ? "NOT_CONFIGURED" : "NETWORK");
+                            err.put("type", "error").put("status", 0).put("code", code).put("error", safeMessage(e));
+                            deliverStream(streamId, err);
+                        } catch (Exception ignored) { }
+                    }
+                } finally {
+                    activeStreams.remove(streamId);
+                    if (conn != null) conn.disconnect();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void abortStream(final String streamId) {
+            StreamHandle h = activeStreams.remove(streamId);
+            if (h != null) h.abort();
+        }
+
+        @JavascriptInterface
+        public void saveBackup(final String callbackId, final String json) {
+            String date = new java.text.SimpleDateFormat("yyyyMMdd", Locale.US).format(new java.util.Date());
+            saveExportFile(callbackId, json, "application/json", "shike-backup-" + date + ".json");
+        }
+
+        @JavascriptInterface
+        public void saveExportFile(final String callbackId, final String content, final String mimeType, final String fileName) {
+            runOnUiThread(() -> {
+                if (pendingBackupId != null) {
+                    JSONObject busy = new JSONObject();
+                    try { busy.put("ok", false).put("error", "已有导出操作正在进行。"); } catch (Exception ignored) { }
+                    deliver(pendingBackupId, busy);
+                }
+                pendingBackupId = callbackId;
+                pendingBackupContent = content == null ? "" : content;
+                try {
+                    Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                    intent.addCategory(Intent.CATEGORY_OPENABLE);
+                    String cleanMime = (mimeType == null || mimeType.trim().isEmpty()) ? "text/plain" : mimeType.split(";")[0].trim();
+                    intent.setType(cleanMime);
+                    intent.putExtra(Intent.EXTRA_TITLE, (fileName == null || fileName.isEmpty()) ? "shike-export.txt" : fileName);
+                    startActivityForResult(intent, REQ_SAVE_BACKUP);
+                } catch (Exception e) {
+                    String cb = pendingBackupId;
+                    pendingBackupId = null;
+                    pendingBackupContent = null;
+                    JSONObject err = new JSONObject();
+                    try { err.put("ok", false).put("error", "无法打开系统文件选择器。"); } catch (Exception ignored) { }
+                    deliver(cb, err);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void syncHealthData(final String callbackId, final String daysStr) {
+            executor.execute(() -> {
+                int days = 7;
+                try { days = Integer.parseInt(daysStr); } catch (Exception ignored) { }
+                JSONObject res = HealthConnectHelper.readRecent(MainActivity.this, days, executor);
+                deliver(callbackId, res);
+            });
+        }
+
+        @JavascriptInterface
+        public void updateWidgetData(final String snapshotJson) {
+            executor.execute(() -> ShikeWidgetProvider.saveAndRefresh(MainActivity.this, snapshotJson));
+        }
+
+        @JavascriptInterface
+        public void setReminders(final String callbackId, final String configJson) {
+            runOnUiThread(() -> {
+                JSONObject out = new JSONObject();
+                try {
+                    JSONObject cfg = new JSONObject(configJson == null ? "{}" : configJson);
+                    if (cfg.optBoolean("enabled", false) && Build.VERSION.SDK_INT >= 33) {
+                        if (checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
+                            requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, REQ_NOTIF_PERM);
+                        }
+                    }
+                    ReminderScheduler.applyConfig(MainActivity.this, configJson);
+                    out.put("ok", true);
+                } catch (Exception e) {
+                    errorOut(out, "设置提醒失败：" + safeMessage(e), "REMINDER_ERROR");
+                }
+                deliver(callbackId, out);
+            });
+        }
+
+        @JavascriptInterface
+        public void consumeSharedPayload(final String callbackId) {
+            JSONObject out = new JSONObject();
+            try {
+                String img, act;
+                synchronized (shareLock) {
+                    img = pendingSharedImageDataUrl;
+                    act = pendingSharedAction;
+                    pendingSharedImageDataUrl = null;
+                    pendingSharedAction = null;
+                }
+                out.put("ok", true);
+                if (img != null) {
+                    out.put("hasPayload", true).put("imageDataUrl", img);
+                } else if (act != null) {
+                    out.put("hasPayload", true).put("action", act);
+                } else {
+                    out.put("hasPayload", false);
+                }
+            } catch (Exception e) {
+                errorOut(out, safeMessage(e), "SHARE_ERROR");
+            }
+            deliver(callbackId, out);
         }
 
         @JavascriptInterface
@@ -537,7 +862,7 @@ public class MainActivity extends Activity {
                         conn.setConnectTimeout(15000);
                         conn.setReadTimeout(120000);
                         conn.setRequestProperty("Accept", "application/octet-stream");
-                        conn.setRequestProperty("User-Agent", "ShikeAndroid/1.0");
+                        conn.setRequestProperty("User-Agent", "ShikeAndroid/2.0");
                         int code = conn.getResponseCode();
                         if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
                             String loc = conn.getHeaderField("Location");
@@ -579,10 +904,8 @@ public class MainActivity extends Activity {
                     if (!finished) throw new IOException("更新下载重定向过多。");
                 } catch (Exception e) {
                     if (temp != null && temp.exists()) temp.delete();
-                    String msg;
-                    if (e instanceof SocketTimeoutException) msg = "下载更新超时，请检查网络后重试。";
-                    else if (e instanceof UnknownHostException) msg = "无法连接更新服务器，请检查网络。";
-                    else msg = safeMessage(e);
+                    String msg = (e instanceof SocketTimeoutException) ? "下载更新超时，请检查网络后重试。"
+                            : (e instanceof UnknownHostException) ? "无法连接更新服务器，请检查网络。" : safeMessage(e);
                     errorOut(out, msg, "UPDATE_DOWNLOAD");
                     deliver(callbackId, out);
                 } finally {
@@ -627,35 +950,6 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void saveBackup(final String callbackId, final String json) {
-            // All backup dialog fields are touched on the main thread.
-            runOnUiThread(() -> {
-                if (pendingBackupId != null) {
-                    JSONObject busy = new JSONObject();
-                    try { busy.put("ok", false).put("error", "已有导出操作正在进行。"); } catch (Exception ignored) { }
-                    deliver(pendingBackupId, busy);
-                }
-                pendingBackupId = callbackId;
-                pendingBackupJson = json == null ? "" : json;
-                try {
-                    Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
-                    intent.addCategory(Intent.CATEGORY_OPENABLE);
-                    intent.setType("application/json");
-                    String date = new java.text.SimpleDateFormat("yyyyMMdd", Locale.US).format(new java.util.Date());
-                    intent.putExtra(Intent.EXTRA_TITLE, "shike-backup-" + date + ".json");
-                    startActivityForResult(intent, REQ_SAVE_BACKUP);
-                } catch (Exception e) {
-                    String cb = pendingBackupId;
-                    pendingBackupId = null;
-                    pendingBackupJson = null;
-                    JSONObject err = new JSONObject();
-                    try { err.put("ok", false).put("error", "无法打开系统文件选择器。"); } catch (Exception ignored) { }
-                    deliver(cb, err);
-                }
-            });
-        }
-
-        @JavascriptInterface
         public void openExternal(final String callbackId, final String urlString) {
             runOnUiThread(() -> {
                 JSONObject out = new JSONObject();
@@ -668,7 +962,7 @@ public class MainActivity extends Activity {
                     startActivity(intent);
                     out.put("ok", true);
                 } catch (Exception e) {
-                    errorOut(out, "无法打开浏览器，请手动访问 platform.deepseek.com。", "OPEN_EXTERNAL");
+                    errorOut(out, "无法打开浏览器，请手动访问该页面。", "OPEN_EXTERNAL");
                 }
                 deliver(callbackId, out);
             });
@@ -677,8 +971,9 @@ public class MainActivity extends Activity {
 
     private static boolean isAllowedExternalHelpUrl(Uri uri) {
         if (uri == null || uri.getUserInfo() != null) return false;
+        String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
         return "https".equalsIgnoreCase(uri.getScheme())
-                && "platform.deepseek.com".equalsIgnoreCase(uri.getHost());
+                && ("platform.deepseek.com".equals(host) || "github.com".equals(host));
     }
 
     private static boolean isAllowedUpdateUrl(URL u) {
@@ -697,6 +992,16 @@ public class MainActivity extends Activity {
         if (callbackId == null || payload == null) return;
         final String script = "window.__nativeResolve && window.__nativeResolve("
                 + JSONObject.quote(callbackId) + "," + JSONObject.quote(payload.toString()) + ");";
+        runOnUiThread(() -> {
+            WebView w = webView;
+            if (w != null) w.evaluateJavascript(script, null);
+        });
+    }
+
+    private void deliverStream(String streamId, JSONObject event) {
+        if (streamId == null || event == null) return;
+        final String script = "window.__nativeStreamEvent && window.__nativeStreamEvent("
+                + JSONObject.quote(streamId) + "," + JSONObject.quote(event.toString()) + ");";
         runOnUiThread(() -> {
             WebView w = webView;
             if (w != null) w.evaluateJavascript(script, null);
@@ -730,7 +1035,7 @@ public class MainActivity extends Activity {
             conn.setConnectTimeout(15000);
             conn.setReadTimeout(readTimeoutMs);
             conn.setRequestProperty("Accept", "application/json");
-            conn.setRequestProperty("User-Agent", "ShikeAndroid/1.0");
+            conn.setRequestProperty("User-Agent", "ShikeAndroid/2.0");
             if (apiKey != null && !apiKey.isEmpty()) conn.setRequestProperty("Authorization", "Bearer " + apiKey);
             if (body != null) {
                 byte[] bytes = body.getBytes(StandardCharsets.UTF_8);

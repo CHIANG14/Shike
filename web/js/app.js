@@ -1,11 +1,33 @@
-(function () {
-  'use strict';
+import { SH } from './modules/data.js';
+import { Nutri } from './native.js';
+import { icon } from './icons.js';
+import {
+  cloudConfig, cloudConfigured, loadAuthSession, saveAuthSession, clearAuthSession,
+  loadCloudMeta, saveCloudMeta, syncTimeLabel, signInCloud, signUpCloud,
+  sendPasswordReset, changeCloudPassword, deleteCloudAccount, authLogoutToken,
+  performCloudSync, isCryptoAvailable, getSavedPassphrase, setSavedPassphrase
+} from './modules/sync.js';
+import { buildCsvExport, buildMarkdownReport } from './modules/export.js';
+import { weightChartHTML as renderWeightSvg, dietCaloriesChartHTML, deficitWeightChartHTML } from './modules/charts.js';
+import {
+  LOCAL_PACKAGED_FOODS, searchLocalPackaged, lookupBarcode, scaleNutritionItem,
+  canLiveScanBarcode, startBarcodeScanner
+} from './modules/barcode.js';
+import {
+  addWaterToday, fastingProgress, startFasting, stopFasting, syncSystemHealthToWorkouts
+} from './modules/health.js';
+import { parseWorkoutWithAI } from './modules/workout-ai.js';
+import { renderMarkdown as renderCoachMd, extractActionCards, executeCoachAction } from './modules/coach.js';
 
+export function bootShikeApp() {
   let state = SH.loadState();
+  SH.setState(state);
   let api = Nutri.getApiMeta();
   let lastSyncSnapshot = state.isDemo ? null : JSON.stringify(state);
   let lastSyncWasDemo = state.isDemo;
   const imageCache = new Map();
+  let activeStreamId = null;
+  let activeBarcodeScanner = null;
   const SCAN_STAGES = [
     '正在观察图片里的食物…',
     '正在逐项估重与拆解食材…',
@@ -14,10 +36,16 @@
   ];
   const ui = {
     tab: 'today',
+    diaryView: 'day',
+    dietPeriodDays: 7,
     selectedDate: SH.todayKey(),
     weekAnchor: SH.todayKey(),
     showAllWorkouts: false,
     workoutView: { range: 'week', anchor: SH.todayKey() },
+    workoutSheetTab: 'manual',
+    workoutAi: { busy: false, mode: 'text', text: '', preview: null, note: '', status: '', error: '', items: [], summary: '' },
+    barcode: { query: '', loading: false, scanning: false, error: '', product: null, eatenGrams: 100, mealType: autoMealType() },
+    labelScan: { busy: false, preview: null, error: '', parsed: null, eatenGrams: 100, mealType: autoMealType() },
     chatDraft: '',
     chatSending: false,
     chatView: 'hub', chatThreadId: null, chatSendingThread: null, chatSuggestions: {}, chatFollowupLoading: {},
@@ -34,14 +62,39 @@
     },
     scanLoadingTimer: null
   };
-  const cloud = { auth: null, busy: false, error: '', lastSyncAt: 0, lastUserId: '', revision: 0 };
+  const cloud = { auth: null, busy: false, error: '', lastSyncAt: 0, lastUserId: '', revision: 0, meta: loadCloudMeta() };
   let cloudSyncTimer = null;
   let cloudSyncInFlight = false;
   const DEEPSEEK_API_URL = 'https://platform.deepseek.com/';
 
-  function ic(name, size, cls) { return window.icon(name, size || 20, cls || ''); }
+  function ic(name, size, cls) { return icon(name, size || 20, cls || ''); }
   function $(sel, root) { return (root || document).querySelector(sel); }
   function $$(sel, root) { return Array.from((root || document).querySelectorAll(sel)); }
+  function stopBarcodeIfRunning() {
+    if (activeBarcodeScanner) { try { activeBarcodeScanner.stop(); } catch (e) {} activeBarcodeScanner = null; }
+    ui.barcode.scanning = false;
+  }
+  function pushWidgetSnapshot() {
+    try {
+      const today = SH.todayKey();
+      const totals = SH.totalsOn(today);
+      const burn = SH.workoutBurnOn(today);
+      const goal = (state.goals && state.goals.calories) || 1800;
+      const budget = goal + burn;
+      const remaining = Math.round(budget - totals.calories);
+      Nutri.updateWidgetData({
+        date: today,
+        intake: Math.round(totals.calories),
+        goal: Math.round(goal),
+        burn: Math.round(burn),
+        budget: Math.round(budget),
+        remaining,
+        waterMl: SH.waterOn(today),
+        waterGoal: (state.goals && state.goals.waterMl) || 2000,
+        mealsCount: SH.mealsOn(today).length
+      });
+    } catch (e) { /* noop */ }
+  }
   function stampLocalChanges() {
     if (!state || state.isDemo) return;
     if (!state.sync) state.sync = SH.normalizeSyncMeta(null);
@@ -53,7 +106,8 @@
     const t = sync.tombstones;
     const now = Date.now();
     const keyOf = (col, rec) => col === 'weights' ? rec.date : rec.id;
-    ['meals', 'workouts', 'weights', 'chat', 'chatSessions', 'chatEntries'].forEach((col) => {
+    ['meals', 'workouts', 'weights', 'chat', 'chatSessions', 'chatEntries', 'mealTemplates'].forEach((col) => {
+      if (!t[col]) t[col] = {};
       const prevMap = new Map((prev[col] || []).map((r) => [keyOf(col, r), r]));
       const curMap = new Map((state[col] || []).map((r) => [keyOf(col, r), r]));
       prevMap.forEach((_, key) => { if (key && !curMap.has(key)) t[col][key] = Math.max(t[col][key] || 0, now); });
@@ -79,134 +133,23 @@
     const ok = SH.saveState();
     lastSyncWasDemo = state.isDemo;
     lastSyncSnapshot = state.isDemo ? null : JSON.stringify(state);
+    pushWidgetSnapshot();
     if (!state.isDemo) { try { scheduleCloudSync(); } catch (e) {} }
     return ok;
   }
 
-  // ---------- Account & cloud sync (Supabase) ----------
-  function cloudConfig() {
-    let url = SH.CLOUD_CONFIG.url || '', anonKey = SH.CLOUD_CONFIG.anonKey || '';
-    try {
-      const raw = localStorage.getItem('shike.cloud.config.v1');
-      if (raw) { const o = JSON.parse(raw); if (o && o.url && o.anonKey) { url = String(o.url); anonKey = String(o.anonKey); } }
-    } catch (e) { /* fall back to the bundled project config */ }
-    return { url: String(url || '').replace(/\/+$/, ''), anonKey: String(anonKey || '') };
-  }
-  function cloudConfigured() { const c = cloudConfig(); return !!(c.url && c.anonKey); }
-  function loadAuthSession() {
-    try {
-      const s = JSON.parse(localStorage.getItem(SH.AUTH_KEY) || 'null');
-      return s && s.access_token && s.user && s.user.id ? s : null;
-    } catch (e) { return null; }
-  }
-  function loadCloudMeta() {
-    try { return JSON.parse(localStorage.getItem('shike.cloud.meta.v1') || '{}') || {}; } catch (e) { return {}; }
-  }
-  function saveCloudMeta() {
-    try { localStorage.setItem('shike.cloud.meta.v1', JSON.stringify({ lastUserId: cloud.lastUserId || '', lastSyncAt: cloud.lastSyncAt || 0, revision: cloud.revision || 0 })); } catch (e) {}
-  }
-  function saveAuthSession(session) {
-    cloud.auth = session;
-    try { localStorage.setItem(SH.AUTH_KEY, JSON.stringify(session)); } catch (e) {}
-  }
-  function clearAuthSession() {
-    cloud.auth = null;
-    try { localStorage.removeItem(SH.AUTH_KEY); } catch (e) {}
-  }
+  // ---------- Account & cloud sync (Supabase + E2EE + Storage) ----------
   function cloudEmail() { return cloud.auth && cloud.auth.user && cloud.auth.user.email ? cloud.auth.user.email : ''; }
-  function syncTimeLabel(ts) {
-    if (!ts) return '尚未同步';
-    const diff = Date.now() - ts;
-    if (diff < 60000) return '刚刚';
-    const d = new Date(ts), now = new Date();
-    const hm = SH.pad2(d.getHours()) + ':' + SH.pad2(d.getMinutes());
-    return d.toDateString() === now.toDateString() ? '今天 ' + hm : (d.getMonth() + 1) + '月' + d.getDate() + '日 ' + hm;
+  function persistCloudMeta() {
+    cloud.meta = Object.assign({}, cloud.meta || {}, {
+      lastUserId: cloud.lastUserId || '',
+      lastSyncAt: cloud.lastSyncAt || 0,
+      revision: cloud.revision || 0
+    });
+    saveCloudMeta(cloud.meta);
   }
   function hasPersonalData(s) {
     return !!(s && (s.meals.length || s.workouts.length || s.weights.length || s.chat.length || (s.profile && s.profile.name)));
-  }
-  async function readJsonSafe(res) { try { return await res.json(); } catch (e) { return null; } }
-  function authErrorMessage(data, status) {
-    const raw = data && (data.error_description || data.msg || data.message || (typeof data.error === 'string' ? data.error : '')) || '';
-    const m = String(raw).toLowerCase();
-    if (/invalid login credentials/.test(m)) return '邮箱或密码不正确。';
-    if (/email not confirmed/.test(m)) return '邮箱还没有验证。请先点击确认邮件里的链接，再回来登录。';
-    if (/already registered|already been registered/.test(m)) return '这个邮箱已经注册过了，请直接登录。';
-    if (/password/.test(m) && /at least|short|weak|characters/.test(m)) return '密码至少需要 6 位字符。';
-    if (/rate limit|too many|over_.*limit/.test(m)) return '操作太频繁，请稍等一会儿再试。';
-    if (/invalid.*email|unable to validate email/.test(m)) return '邮箱格式不正确，请检查后重试。';
-    if (/signups not allowed|signup.*disabled/.test(m)) return '当前 Supabase 项目未开放注册，请在后台开启 Email 注册。';
-    return raw ? '账号服务：' + String(raw).slice(0, 160) : '账号服务暂时不可用（HTTP ' + status + '），请稍后重试。';
-  }
-  function cloudApiErrorMessage(data, status) {
-    const raw = data && (data.message || data.error_description || data.msg || data.hint || '') || '';
-    if (status === 401 || status === 403) return '登录状态已失效，请重新登录账号。';
-    if ((data && data.code === '42P01') || /relation .*shike_sync_state.* does not exist|could not find the table/i.test(String(raw))) return '云端数据表不存在，请先在 Supabase SQL Editor 执行 supabase/schema.sql。';
-    if (/row-level security|permission denied/i.test(String(raw))) return '云端拒绝访问：请确认已执行 supabase/schema.sql 的 RLS 策略。';
-    return '云同步失败：' + (raw ? String(raw).slice(0, 150) : 'HTTP ' + status);
-  }
-  async function cloudAuthRequest(path, body, token) {
-    const cfg = cloudConfig();
-    if (!cloudConfigured()) throw SH.appError('云同步服务尚未配置。', 'CLOUD_UNCONFIGURED');
-    let res;
-    try {
-      res = await fetch(cfg.url + path, { method: 'POST', headers: Object.assign({ apikey: cfg.anonKey, 'Content-Type': 'application/json' }, token ? { Authorization: 'Bearer ' + token } : {}), body: JSON.stringify(body || {}) });
-    } catch (e) { throw SH.appError('无法连接账号服务，请检查网络后重试。', 'NETWORK_ERROR'); }
-    return { res, data: await readJsonSafe(res) };
-  }
-  function sessionFromAuth(data, email) {
-    if (!data || !data.access_token || !data.user || !data.user.id) throw SH.appError('账号服务没有返回有效的登录会话，请稍后重试。', 'AUTH_ERROR');
-    return {
-      access_token: data.access_token, refresh_token: data.refresh_token || '',
-      expires_at: Number(data.expires_at) || (Math.floor(Date.now() / 1000) + Number(data.expires_in || 3600)),
-      user: { id: data.user.id, email: data.user.email || email || '' }
-    };
-  }
-  async function signInCloud(email, password) {
-    const { res, data } = await cloudAuthRequest('/auth/v1/token?grant_type=password', { email, password });
-    if (!res.ok) throw SH.appError(authErrorMessage(data, res.status), 'AUTH_ERROR');
-    return sessionFromAuth(data, email);
-  }
-  async function signUpCloud(email, password) {
-    const { res, data } = await cloudAuthRequest('/auth/v1/signup', { email, password });
-    if (!res.ok) throw SH.appError(authErrorMessage(data, res.status), 'AUTH_ERROR');
-    if (data && data.access_token && data.user) return { session: sessionFromAuth(data, email) };
-    return { needsConfirmation: true };
-  }
-  async function ensureFreshCloudSession() {
-    if (!cloud.auth || !cloud.auth.access_token) throw SH.appError('请先登录账号。', 'AUTH_EXPIRED');
-    const now = Math.floor(Date.now() / 1000);
-    if (!cloud.auth.expires_at || cloud.auth.expires_at > now + 90) return;
-    if (!cloud.auth.refresh_token) { clearAuthSession(); throw SH.appError('登录已过期，请重新登录账号。', 'AUTH_EXPIRED'); }
-    const { res, data } = await cloudAuthRequest('/auth/v1/token?grant_type=refresh_token', { refresh_token: cloud.auth.refresh_token });
-    if (!res.ok || !data || !data.access_token) { clearAuthSession(); throw SH.appError('登录已过期，请重新登录账号。', 'AUTH_EXPIRED'); }
-    saveAuthSession(sessionFromAuth(data, cloudEmail()));
-  }
-  async function cloudRequest(method, path, body, extraHeaders) {
-    const cfg = cloudConfig();
-    if (!cloudConfigured()) throw SH.appError('云同步服务尚未配置。', 'CLOUD_UNCONFIGURED');
-    if (!cloud.auth) throw SH.appError('请先登录账号。', 'AUTH_EXPIRED');
-    const headers = Object.assign({ apikey: cfg.anonKey, Authorization: 'Bearer ' + cloud.auth.access_token }, extraHeaders || {});
-    if (body !== undefined) headers['Content-Type'] = 'application/json';
-    let res;
-    try { res = await fetch(cfg.url + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) }); }
-    catch (e) { throw SH.appError('无法连接云同步服务，请检查网络后重试。', 'NETWORK_ERROR'); }
-    const data = await readJsonSafe(res);
-    if (!res.ok) {
-      const err = new Error(cloudApiErrorMessage(data, res.status));
-      err.code = (res.status === 401 || res.status === 403) ? 'AUTH_EXPIRED' : 'CLOUD_ERROR'; err.status = res.status;
-      throw err;
-    }
-    return data;
-  }
-  async function getCloudRow() {
-    const uid = cloud.auth.user.id;
-    const data = await cloudRequest('GET', '/rest/v1/shike_sync_state?user_id=eq.' + encodeURIComponent(uid) + '&select=state,revision,updated_at');
-    if (!Array.isArray(data)) throw SH.appError('云端返回的数据格式不正确。', 'CLOUD_ERROR');
-    return data[0] || null;
-  }
-  async function authLogoutToken(token) {
-    try { await cloudAuthRequest('/auth/v1/logout', {}, token || null); } catch (e) { /* best effort */ }
   }
   function scheduleCloudSync(delay) {
     if (!cloud.auth || !cloudConfigured()) return;
@@ -221,52 +164,44 @@
     cloudSyncInFlight = true; cloud.busy = true; cloud.error = '';
     if (cloudSyncTimer) { clearTimeout(cloudSyncTimer); cloudSyncTimer = null; }
     const beforeSig = JSON.stringify(state);
+    const wasDemo = state.isDemo;
     try {
-      await ensureFreshCloudSession();
-      const uid = cloud.auth.user.id;
-      let saved = false, lastMerged = null;
-      for (let attempt = 0; attempt < 4 && !saved; attempt++) {
-        const row = await getCloudRow();
-        const base = (opts.replaceLocal || state.isDemo) ? SH.createEmptyState(true) : state;
-        const merged = SH.mergeStates(base, row ? row.state : null);
-        if (row) {
-          const rev = Number(row.revision) || 0;
-          const data = await cloudRequest('PATCH', '/rest/v1/shike_sync_state?user_id=eq.' + encodeURIComponent(uid) + '&revision=eq.' + rev, { state: merged, revision: rev + 1 }, { Prefer: 'return=representation' });
-          if (Array.isArray(data) && data.length === 0) continue;
-          cloud.revision = Array.isArray(data) && data[0] ? Number(data[0].revision) || (rev + 1) : (rev + 1);
-          lastMerged = Array.isArray(data) && data[0] && data[0].state ? SH.mergeStates(merged, data[0].state) : merged;
-        } else {
-          const data = await cloudRequest('POST', '/rest/v1/shike_sync_state', { user_id: uid, state: merged, revision: 1 }, { Prefer: 'return=representation' });
-          if (Array.isArray(data) && data.length === 0) continue;
-          cloud.revision = Array.isArray(data) && data[0] ? Number(data[0].revision) || 1 : 1;
-          lastMerged = Array.isArray(data) && data[0] && data[0].state ? SH.mergeStates(merged, data[0].state) : merged;
+      const cacheObj = Object.fromEntries(imageCache.entries());
+      const res = await performCloudSync({
+        cloud,
+        state: wasDemo ? SH.createEmptyState(true) : state,
+        imageCache: cacheObj,
+        replaceLocal: !!opts.replaceLocal,
+        onMerged: (merged, rev) => {
+          const changedDuring = JSON.stringify(state) !== beforeSig;
+          state = (opts.replaceLocal || wasDemo) ? merged : (changedDuring ? SH.mergeStates(state, merged) : merged);
+          state.onboarded = true; state.isDemo = false;
+          SH.setState(state); SH.saveState();
+          lastSyncSnapshot = JSON.stringify(state); lastSyncWasDemo = false;
+          cloud.revision = rev;
         }
-        saved = true;
-      }
-      if (!saved || !lastMerged) {
-        const err = new Error('云端记录未能写入。请重试；若持续失败，请确认 Supabase 已执行 supabase/schema.sql 且 RLS 策略允许当前账号读写。');
-        err.code = 'CLOUD_CONFLICT'; throw err;
-      }
-      const changedDuring = JSON.stringify(state) !== beforeSig;
-      const wasDemo = state.isDemo;
-      state = (opts.replaceLocal || wasDemo) ? lastMerged : (changedDuring ? SH.mergeStates(state, lastMerged) : lastMerged);
-      state.onboarded = true; state.isDemo = false;
-      SH.setState(state); SH.saveState();
-      lastSyncSnapshot = JSON.stringify(state); lastSyncWasDemo = false;
-      cloud.lastSyncAt = Date.now(); cloud.lastUserId = uid; cloud.error = '';
-      saveCloudMeta();
+      });
+      Object.keys(cacheObj).forEach((k) => { if (!imageCache.has(k)) imageCache.set(k, cacheObj[k]); });
+      cloud.lastSyncAt = Date.now(); cloud.lastUserId = cloud.auth.user.id; cloud.error = '';
+      persistCloudMeta();
+      pushWidgetSnapshot();
       if (wasDemo || opts.replaceLocal) {
         ui.dataEpoch = (ui.dataEpoch || 0) + 1;
         clearScanState(); resetChatUi(); ui.expandedMeals = {};
         ui.selectedDate = SH.todayKey(); ui.weekAnchor = SH.todayKey(); ui.workoutView = { range: 'week', anchor: SH.todayKey() };
       }
-      if (!opts.silent || wasDemo || opts.replaceLocal) render();
-      if (!opts.silent && !opts.fromLogin) toast('已同步到云端');
+      if (!opts.silent || wasDemo || opts.replaceLocal || (res.photoResult && res.photoResult.downloaded > 0)) render();
+      if (!opts.silent && !opts.fromLogin) {
+        const pMsg = res.photoResult && (res.photoResult.uploaded || res.photoResult.downloaded)
+          ? `（同步照片 ↑${res.photoResult.uploaded} ↓${res.photoResult.downloaded}）` : '';
+        toast('已同步到云端' + pMsg);
+      }
       return { ok: true };
     } catch (e) {
       cloud.error = (e && e.message) || '云同步失败，请稍后重试。';
-      if (e && e.code === 'AUTH_EXPIRED') { clearAuthSession(); cloud.error = '登录已过期，请重新登录账号。'; }
-      return { ok: false, error: cloud.error };
+      if (e && e.code === 'AUTH_EXPIRED') { clearAuthSession(); cloud.auth = null; cloud.error = '登录已过期，请重新登录账号。'; }
+      if (e && (e.code === 'E2EE_NEED_PASS' || e.code === 'E2EE_BAD_PASS') && !opts.silent) openCloudManageSheet();
+      return { ok: false, error: cloud.error, code: e && e.code };
     } finally {
       cloudSyncInFlight = false; cloud.busy = false;
       if (ui.tab === 'profile' && !ui.sheet) render();
@@ -274,41 +209,76 @@
   }
   function accountCardHTML() {
     const authed = !!cloud.auth, configured = cloudConfigured(), email = cloudEmail();
+    const e2eeOn = !!(cloud.meta && cloud.meta.e2eeEnabled);
+    const photoOn = !!(cloud.meta && cloud.meta.photoSync);
     let body;
     if (authed) {
       const line = cloud.busy ? '正在同步…' : cloud.error ? ('同步失败：' + SH.esc(cloud.error)) : ('已同步 · ' + syncTimeLabel(cloud.lastSyncAt));
-      body = '<div class="cloud-user"><span class="cloud-avatar">' + ic('cloud', 21) + '</span><div class="cloud-user-main"><strong>' + SH.esc(email) + '</strong><small>' + line + '</small></div><span class="status-pill on"><i></i>已登录</span></div>' +
-        '<div class="cloud-actions"><button type="button" class="btn-secondary" data-action="cloud-sync-now"' + (cloud.busy ? ' disabled' : '') + '>' + (cloud.busy ? '<span class="spinner small"></span> 同步中…' : ic('refresh', 16) + ' 立即同步') + '</button><button type="button" class="btn-secondary" data-action="cloud-logout"' + (cloud.busy ? ' disabled' : '') + '>退出登录</button></div>' +
-        '<p class="card-note">饮食、训练、体重、档案、目标与教练对话会保存到账号云端，并按记录时间合并多设备的修改与删除。餐食照片和 API Key 仍只留在本机，不会上传。</p>';
+      const badges = [
+        e2eeOn ? '<span class="mini-tag green">' + ic('lock', 11) + ' 端到端加密</span>' : '',
+        photoOn ? '<span class="mini-tag">' + ic('image', 11) + ' 同步餐食照片</span>' : ''
+      ].filter(Boolean).join('');
+      body = '<div class="cloud-user"><span class="cloud-avatar">' + ic('cloud', 21) + '</span><div class="cloud-user-main"><strong>' + SH.esc(email) + '</strong><small>' + line + '</small>' + (badges ? '<div class="cloud-badges">' + badges + '</div>' : '') + '</div><span class="status-pill on"><i></i>已登录</span></div>' +
+        '<div class="cloud-actions"><button type="button" class="btn-secondary" data-action="cloud-sync-now"' + (cloud.busy ? ' disabled' : '') + '>' + (cloud.busy ? '<span class="spinner small"></span> 同步中…' : ic('refresh', 16) + ' 立即同步') + '</button><button type="button" class="btn-secondary" data-action="open-cloud-manage"' + (cloud.busy ? ' disabled' : '') + '>' + ic('settings', 15) + ' 账号与加密</button></div>' +
+        '<p class="card-note">支持多设备自动合并；可在“账号与加密”中开启端到端加密（E2EE）、同步餐食照片、修改密码或注销账号。</p>';
     } else {
-      body = '<div class="cloud-intro"><span class="cloud-avatar soft">' + ic('cloud', 23) + '</span><span><strong>把记录保存到你的账号</strong><small>换手机或多台设备，登录同一账号即可自动合并饮食、训练与体重记录。</small></span></div>' +
+      body = '<div class="cloud-intro"><span class="cloud-avatar soft">' + ic('cloud', 23) + '</span><span><strong>把记录保存到你的账号</strong><small>换手机或在 Android 与 iPhone 网页版间切换，登录同一账号即可自动合并记录。</small></span></div>' +
         '<button type="button" class="btn-primary btn-block" data-action="open-account">' + ic('user', 17) + ' 登录 / 注册</button>' +
-        '<p class="card-note">不登录时所有记录仍只保存在本机。云同步不包含餐食照片与 API Key；' + (configured ? '账号和数据保存在你的 Supabase 云端项目中。' : '云同步服务目前尚未配置。') + '</p>';
+        '<p class="card-note">不登录时所有记录仍只保存在本机。' + (configured ? '支持端到端加密与可选照片云同步。' : '云同步服务目前尚未配置。') + '</p>';
     }
     return '<section class="info-card cloud-card" id="cloudAccountCard"><div class="card-head"><div><p class="kicker">SHIKE ACCOUNT</p><h3>账号与云同步</h3></div><span class="status-pill' + (authed ? ' on' : '') + '"><i></i>' + (authed ? '已连接' : '未登录') + '</span></div>' + body + '</section>';
   }
   function accountSheetHTML() {
-    const isRegister = ui.authMode === 'register';
+    const mode = ui.authMode || 'login';
+    const isRegister = mode === 'register';
+    const isReset = mode === 'reset';
     const configured = cloudConfigured();
     return [
-      sheetHead(isRegister ? '注册食刻账号' : '登录食刻账号', '登录后，饮食、训练、体重、档案与教练对话会保存到你的账号，并在多台设备间合并。'),
+      sheetHead(isReset ? '找回密码' : isRegister ? '注册食刻账号' : '登录食刻账号', isReset ? '输入注册邮箱，Supabase 会发送一封重置密码邮件。' : '登录后，饮食、训练、体重、模板、打卡与教练对话会同步并在多设备间合并。'),
       '<form data-form="cloud-auth" novalidate>',
-      (!configured ? '<div class="auth-warning">' + ic('alert', 17) + '<span>云同步服务尚未配置：请在 Supabase 创建项目、执行 supabase/schema.sql，并把 Project URL 与 anon key 填入应用配置后重新构建。</span></div>' : ''),
-      '<div class="auth-tabs" role="tablist" aria-label="登录或注册"><button type="button" class="auth-tab' + (!isRegister ? ' active' : '') + '" data-action="set-auth-mode" data-mode="login">登录</button><button type="button" class="auth-tab' + (isRegister ? ' active' : '') + '" data-action="set-auth-mode" data-mode="register">注册</button></div>',
+      (!configured ? '<div class="auth-warning">' + ic('alert', 17) + '<span>云同步服务尚未配置：请检查 Supabase 项目配置。</span></div>' : ''),
+      '<div class="auth-tabs" role="tablist" aria-label="登录或注册"><button type="button" class="auth-tab' + (mode === 'login' ? ' active' : '') + '" data-action="set-auth-mode" data-mode="login">登录</button><button type="button" class="auth-tab' + (mode === 'register' ? ' active' : '') + '" data-action="set-auth-mode" data-mode="register">注册</button><button type="button" class="auth-tab' + (mode === 'reset' ? ' active' : '') + '" data-action="set-auth-mode" data-mode="reset">找回密码</button></div>',
       '<label class="form-row"><span class="field-label">邮箱</span><input class="input" id="authEmail" name="email" type="email" inputmode="email" autocomplete="email" autocapitalize="off" spellcheck="false" placeholder="you@example.com" value="' + SH.esc(ui.authDraftEmail || '') + '"></label>',
-      '<label class="form-row"><span class="field-label">密码</span><input class="input" id="authPassword" name="password" type="password" autocomplete="' + (isRegister ? 'new-password' : 'current-password') + '" placeholder="至少 6 位"></label>',
+      (!isReset ? '<label class="form-row"><span class="field-label">密码</span><input class="input" id="authPassword" name="password" type="password" autocomplete="' + (isRegister ? 'new-password' : 'current-password') + '" placeholder="至少 6 位"></label>' : ''),
       (isRegister ? '<label class="form-row"><span class="field-label">确认密码</span><input class="input" id="authPassword2" name="password2" type="password" autocomplete="new-password" placeholder="再输入一次密码"></label>' : ''),
-      '<p class="field-hint">' + ic('shield', 13) + (isRegister ? ' 注册后可能需要到邮箱点击确认链接，再回来登录。' : ' 登录状态保存在这台设备，用于自动同步；退出后本机记录仍保留。') + ' 账号与数据由你的 Supabase 项目保存，餐食照片与 API Key 不会上传。</p>',
+      '<p class="field-hint">' + ic('shield', 13) + (isReset ? ' 请检查收件箱及垃圾邮件箱，点击邮件里的重置链接。' : ' API Key 永不上传云端；登录后还可以在“账号与加密”里开启端到端加密。') + '</p>',
       '<div id="authStatus" class="connection-status" role="status" aria-live="polite"></div>',
       '<p class="form-error" hidden></p>',
-      '<div class="sheet-actions"><button type="button" class="btn-secondary" data-action="close-sheet">取消</button><button type="submit" class="btn-primary">' + (isRegister ? '注册' : '登录') + '</button></div>',
+      '<div class="sheet-actions"><button type="button" class="btn-secondary" data-action="close-sheet">取消</button><button type="submit" class="btn-primary">' + (isReset ? '发送重置邮件' : isRegister ? '注册' : '登录') + '</button></div>',
       '</form>'
     ].join('');
   }
   function openAccountSheet(mode) {
-    if (mode === 'login' || mode === 'register') ui.authMode = mode;
+    if (['login', 'register', 'reset'].includes(mode)) ui.authMode = mode;
     ui.authBusy = false;
     openSheet('account', accountSheetHTML());
+  }
+  function openCloudManageSheet() {
+    if (!cloud.auth) { openAccountSheet('login'); return; }
+    const e2eeOn = !!(cloud.meta && cloud.meta.e2eeEnabled);
+    const photoOn = !!(cloud.meta && cloud.meta.photoSync);
+    const hasPass = !!getSavedPassphrase();
+    const html = [
+      sheetHead('账号、同步与端到端加密', SH.esc(cloudEmail())),
+      '<form data-form="cloud-security" novalidate>',
+      '<div class="toggle-card"><label class="toggle-row"><span><strong>同步餐食缩略图到云端</strong><small>将压缩后的餐食照片上传到你专属的 Supabase 私有存储桶（受 RLS 隔离），换设备可见美食相册。</small></span><input type="checkbox" name="photoSync"' + (photoOn ? ' checked' : '') + '></label></div>',
+      '<div class="toggle-card"><label class="toggle-row"><span><strong>端到端加密（E2EE）云同步</strong><small>上传前在本机用 PBKDF2 + AES-256-GCM 加密快照，服务器与管理员均无法读取内容。口令仅留本机，遗忘不可找回。</small></span><input type="checkbox" name="e2eeEnabled"' + (e2eeOn ? ' checked' : '') + (isCryptoAvailable() ? '' : ' disabled') + '></label>',
+      '<label class="form-row compact-row"><span class="field-label">同步加密口令 <small>' + (hasPass ? '本机已保存口令，留空保持不变' : '开启 E2EE 时至少 6 位') + '</small></span><input class="input" name="e2eePass" type="password" autocomplete="off" placeholder="' + (hasPass ? '已设置本机口令（输入新口令可更换/解锁）' : '输入至少 6 位同步口令') + '"></label></div>',
+      '<p class="form-error" hidden></p>',
+      '<div class="sheet-actions"><button type="submit" class="btn-primary btn-block">' + ic('shield', 16) + ' 保存同步选项并立即同步</button></div>',
+      '</form>',
+      '<hr class="sheet-divider">',
+      '<form data-form="change-password" novalidate>',
+      '<h4 class="sheet-sub-title">修改登录密码</h4>',
+      '<div class="form-grid"><label class="form-row"><span class="field-label">新密码</span><input class="input" name="newPassword" type="password" autocomplete="new-password" placeholder="至少 6 位"></label>',
+      '<label class="form-row"><span class="field-label">确认新密码</span><input class="input" name="confirmPassword" type="password" autocomplete="new-password" placeholder="再次输入"></label></div>',
+      '<p class="form-error" hidden></p>',
+      '<button type="submit" class="btn-secondary btn-block">更新登录密码</button>',
+      '</form>',
+      '<hr class="sheet-divider">',
+      '<div class="sheet-actions"><button type="button" class="btn-secondary" data-action="cloud-logout">退出登录</button><button type="button" class="btn-secondary danger-outline" data-action="delete-cloud-account">' + ic('trash', 15) + ' 注销账号</button></div>'
+    ].join('');
+    openSheet('cloud-manage', html);
   }
   function setAuthStatus(kind, message) {
     const el = $('#authStatus'); if (!el) return;
@@ -320,7 +290,8 @@
   }
   function setAuthBusy(form, busy) {
     const submit = form.querySelector('button[type="submit"]');
-    if (submit) { submit.disabled = busy; submit.innerHTML = busy ? '<span class="spinner small dark"></span> 请稍候…' : (ui.authMode === 'register' ? '注册' : '登录'); }
+    const label = ui.authMode === 'reset' ? '发送重置邮件' : ui.authMode === 'register' ? '注册' : '登录';
+    if (submit) { submit.disabled = busy; submit.innerHTML = busy ? '<span class="spinner small dark"></span> 请稍候…' : label; }
     $$('input, button.auth-tab', form).forEach((el) => { el.disabled = busy; });
   }
   async function handleCloudAuth(form) {
@@ -331,21 +302,37 @@
     const password = String(fd.get('password') || '');
     ui.authDraftEmail = email;
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { inlineFormError(form, '请填写有效的邮箱地址。'); return; }
+    if (!cloudConfigured()) { inlineFormError(form, '云同步服务尚未配置。'); return; }
+    if (ui.authMode === 'reset') {
+      ui.authBusy = true; setAuthBusy(form, true);
+      setAuthStatus('loading', '正在发送密码重置邮件…');
+      try {
+        await sendPasswordReset(email);
+        ui.authBusy = false; setAuthBusy(form, false);
+        setAuthStatus('success', '重置邮件已发送，请查收邮箱并按链接重置密码。');
+      } catch (e) {
+        ui.authBusy = false; setAuthBusy(form, false);
+        setAuthStatus('error', (e && e.message) || '发送失败，请稍后重试。');
+      }
+      return;
+    }
     if (password.length < 6) { inlineFormError(form, '密码至少需要 6 位字符。'); return; }
     if (ui.authMode === 'register' && password !== String(fd.get('password2') || '')) { inlineFormError(form, '两次输入的密码不一致。'); return; }
-    if (!cloudConfigured()) { inlineFormError(form, '云同步服务尚未配置，暂时无法登录。'); return; }
     ui.authBusy = true; setAuthBusy(form, true);
     setAuthStatus('loading', ui.authMode === 'register' ? '正在创建账号…' : '正在登录…');
     try {
       let newSession;
       if (ui.authMode === 'register') {
-        const result = await signUpCloud(email, password);
-        if (result.needsConfirmation) {
-          ui.authBusy = false; ui.authMode = 'login'; ui.authDraftEmail = email;
-          openAccountSheet('login'); setAuthStatus('success', '注册申请已提交。请到邮箱点击确认链接，然后回来登录。');
-          return;
+        try {
+          newSession = await signUpCloud(email, password);
+        } catch (err) {
+          if (err && err.code === 'EMAIL_CONFIRM_REQUIRED') {
+            ui.authBusy = false; ui.authMode = 'login'; ui.authDraftEmail = email;
+            openAccountSheet('login'); setAuthStatus('success', err.message);
+            return;
+          }
+          throw err;
         }
-        newSession = result.session;
       } else {
         newSession = await signInCloud(email, password);
       }
@@ -353,18 +340,21 @@
       const prevId = cloud.lastUserId || '';
       let replaceLocal = false;
       if (prevId && prevId !== newId && !state.isDemo && hasPersonalData(state)) {
-        const ok = await confirmDialog({ title: '切换到另一个账号？', body: '本机当前记录属于另一个账号。继续登录会从云端恢复「' + email + '」的数据并覆盖本机记录；若本机还有未同步的改动，请先取消并切回原账号同步。', primaryLabel: '继续登录并覆盖本机', danger: true });
+        const ok = await confirmDialog({ title: '切换到另一个账号？', body: '本机当前记录属于另一个账号。继续登录会从云端恢复「' + email + '」的数据并覆盖本机记录；若本机还有未同步改动，请先取消。', primaryLabel: '继续登录并覆盖本机', danger: true });
         if (!ok) { await authLogoutToken(newSession.access_token); setAuthBusy(form, false); ui.authBusy = false; setAuthStatus('loading', '已取消切换账号。'); return; }
         replaceLocal = true;
       }
+      cloud.auth = newSession;
       saveAuthSession(newSession);
       cloud.lastUserId = newId; cloud.lastSyncAt = 0; cloud.error = '';
-      saveCloudMeta();
+      persistCloudMeta();
       ui.authBusy = false; ui.authDraftEmail = '';
       closeSheet();
       toast('已登录，正在同步云端记录…', 'info');
       const r = await syncCloudNow({ fromLogin: true, replaceLocal, silent: true });
-      if (r.ok) toast('云同步完成'); else toast(cloud.error || '登录成功，但云同步暂时失败', 'error');
+      if (r.ok) toast('云同步完成');
+      else if (r.code === 'E2EE_NEED_PASS' || r.code === 'E2EE_BAD_PASS') { toast('该账号已开启端到端加密，请输入加密口令解锁', 'info'); openCloudManageSheet(); }
+      else toast(cloud.error || '登录成功，但云同步暂时失败', 'error');
       render();
     } catch (e) {
       ui.authBusy = false;
@@ -380,13 +370,35 @@
     let preError = '';
     if (cloudConfigured()) { const r = await syncCloudNow({ silent: true }); if (!r.ok) preError = r.error || '未知错误'; }
     const ok = await confirmDialog(preError
-      ? { title: '仍有修改未同步', body: '云端同步未成功：' + preError + '。退出后本机记录仍保留；下次登录同一账号会继续合并，但未同步的修改还不在云端。', primaryLabel: '仍然退出', danger: true }
-      : { title: '退出登录？', body: '云端数据会保留在 ' + email + ' 账号中；本机记录也保留。下次登录同一账号会继续合并。', primaryLabel: '退出登录' });
+      ? { title: '仍有修改未同步', body: '云端同步未成功：' + preError + '。退出后本机记录仍保留。', primaryLabel: '仍然退出', danger: true }
+      : { title: '退出登录？', body: '云端数据会保留在 ' + email + ' 账号中；本机记录也保留。', primaryLabel: '退出登录' });
     if (!ok) return;
     if (cloudSyncTimer) { clearTimeout(cloudSyncTimer); cloudSyncTimer = null; }
     if (cloud.auth) await authLogoutToken(cloud.auth.access_token);
-    clearAuthSession(); cloud.error = ''; cloud.lastSyncAt = 0; cloud.busy = false; saveCloudMeta();
-    render(); toast('已退出登录，本机记录仍保留');
+    clearAuthSession(); cloud.auth = null; cloud.error = ''; cloud.lastSyncAt = 0; cloud.busy = false; persistCloudMeta();
+    closeSheet(); render(); toast('已退出登录，本机记录仍保留');
+  }
+  async function handleDeleteCloudAccount() {
+    if (!cloud.auth) return;
+    const email = cloudEmail();
+    const ok = await confirmDialog({
+      title: '永久注销云端账号？',
+      body: '将永久删除账号 ' + email + ' 以及云端同步快照和云端餐食照片，且无法恢复！本机已有记录可保留。确定要注销吗？',
+      primaryLabel: '确认永久注销',
+      danger: true
+    });
+    if (!ok) return;
+    try {
+      await deleteCloudAccount(cloud);
+      if (cloudSyncTimer) { clearTimeout(cloudSyncTimer); cloudSyncTimer = null; }
+      clearAuthSession(); cloud.auth = null; cloud.error = ''; cloud.lastSyncAt = 0; cloud.lastUserId = '';
+      setSavedPassphrase('');
+      cloud.meta = { photoSync: false, e2eeEnabled: false };
+      persistCloudMeta();
+      closeSheet(); render(); toast('云端账号已永久注销，本机记录已保留');
+    } catch (e) {
+      toast((e && e.message) || '注销账号失败，请稍后重试。', 'error');
+    }
   }
 
   // ---------- In-app update (GitHub Releases) ----------
@@ -607,6 +619,7 @@
     requestAnimationFrame(() => { if (sheet) sheet.focus({ preventScroll: true }); });
   }
   function closeSheet() {
+    stopBarcodeIfRunning();
     ui.sheet = null;
     $('#overlays').innerHTML = '';
     document.body.classList.remove('sheet-open');
@@ -784,6 +797,26 @@
       '<div class="empty-actions"><button type="button" class="btn-primary btn-sm-wide" data-action="quick-scan">' + ic('camera', 17) + ' 去识餐</button>' +
       '<button type="button" class="btn-secondary btn-sm-wide" data-action="quick-manual">手动记录</button></div></div>';
   }
+  function wellnessStripHTML() {
+    const today = SH.todayKey();
+    const water = SH.waterOn(today);
+    const waterGoal = (state.goals && state.goals.waterMl) || 2000;
+    const wPct = Math.min(100, Math.round((water / Math.max(500, waterGoal)) * 100));
+    const fp = fastingProgress(state.fasting);
+    const planLabel = (state.fasting && state.fasting.plan) || '16:8';
+    return '<div class="wellness-grid">' +
+      '<div class="wellness-card water-card">' +
+      '<div class="wellness-top"><span class="wellness-ic water">' + ic('droplet', 16) + '</span><div><strong>今日饮水</strong><small>' + SH.fmtInt(water) + ' / ' + SH.fmtInt(waterGoal) + ' ml</small></div></div>' +
+      '<div class="wellness-bar"><span style="width:' + wPct + '%"></span></div>' +
+      '<div class="wellness-btns"><button type="button" class="mini-chip" data-action="add-water" data-ml="250">+250</button><button type="button" class="mini-chip" data-action="add-water" data-ml="500">+500</button>' + (water >= 250 ? '<button type="button" class="mini-chip ghost" data-action="add-water" data-ml="-250">-250</button>' : '') + '</div>' +
+      '</div>' +
+      '<button type="button" class="wellness-card fast-card' + (fp.active ? ' active' : '') + '" data-action="open-fasting">' +
+      '<div class="wellness-top"><span class="wellness-ic fast">' + ic('timer', 16) + '</span><div><strong>轻断食 ' + SH.esc(planLabel) + '</strong><small>' + SH.esc(fp.active ? fp.elapsedText : '点击开始计时') + '</small></div></div>' +
+      '<div class="wellness-bar fast"><span style="width:' + fp.pct + '%"></span></div>' +
+      '<div class="wellness-foot">' + SH.esc(fp.active ? fp.remainingText : '支持 14:10 / 16:8 / 18:6') + '</div>' +
+      '</button>' +
+      '</div>';
+  }
   function todayHTML() {
     const today = SH.todayKey();
     const totals = SH.totalsOn(today);
@@ -803,12 +836,13 @@
       '<header class="home-head"><div><p class="kicker">' + dateString + '</p><h1>' + timeGreeting() + (name ? '，' + SH.esc(name) : '') + '</h1><p class="home-sub">' + sub + '</p></div>',
       '<button type="button" class="avatar" data-action="open-profile" aria-label="编辑个人档案">' + (name ? SH.esc(name.slice(0, 1)) : ic('user', 23)) + '</button></header>',
       energyCardHTML(totals, goal, burn, budget, remaining, pct),
+      wellnessStripHTML(),
       '<div class="quick-row">',
-      '<button type="button" class="quick-tile quick-primary" data-action="quick-scan"><span class="quick-icon">' + ic('camera', 21) + '</span><span><strong>AI 识餐</strong><small>拍一张，拆解这一餐</small></span><span class="quick-arrow">' + ic('arrowUpRight', 17) + '</span></button>',
-      '<button type="button" class="quick-tile quick-workout" data-action="quick-workout"><span class="quick-icon">' + ic('dumbbell', 21) + '</span><span><strong>记运动</strong><small>今天已消耗 ' + SH.fmtInt(burn) + ' kcal</small></span></button>',
+      '<button type="button" class="quick-tile quick-primary" data-action="quick-scan"><span class="quick-icon">' + ic('camera', 21) + '</span><span><strong>AI 识餐</strong><small>拍照 / 条码 / 模板</small></span><span class="quick-arrow">' + ic('arrowUpRight', 17) + '</span></button>',
+      '<button type="button" class="quick-tile quick-workout" data-action="quick-workout"><span class="quick-icon">' + ic('dumbbell', 21) + '</span><span><strong>记运动</strong><small>支持截图/描述 · 已耗 ' + SH.fmtInt(burn) + '</small></span></button>',
       '</div>',
       '<section class="section meals-section"><div class="section-head"><div><p class="kicker">TODAY\'S PLATE</p><h2>今日餐盘</h2></div>',
-      '<button type="button" class="link-arrow" data-action="go-diary">全部记录 ' + ic('arrowRight', 15) + '</button></div>',
+      '<div class="head-inline-actions"><button type="button" class="pill-btn ghost sm" data-action="open-templates">' + ic('bookmark', 13) + ' 常吃模板</button><button type="button" class="link-arrow" data-action="go-diary">全部 ' + ic('arrowRight', 15) + '</button></div></div>',
       (meals.length ? '<div class="meal-list">' + meals.map(mealCardHTML).join('') + '</div>' : emptyTodayHTML()),
       '</section>',
       homeWorkoutSectionHTML(),
@@ -851,12 +885,29 @@
         '<span class="dm-item-sub">' + (it.portionNote ? SH.esc(it.portionNote) + ' · ' : '') + (it.grams > 0 ? SH.fmtGramsRange(it.gramsMin, it.gramsMax) : '未估重') + ' · 蛋白 ' + SH.fmtSmart(it.protein) + 'g · 碳水 ' + SH.fmtSmart(it.carbs) + 'g · 脂肪 ' + SH.fmtSmart(it.fat) + 'g</span></span>' +
         '<span class="dm-edit">' + ic('edit', 14) + '</span></button>').join('') + '</div>' +
       (hiddenCount > 0 ? '<button type="button" class="more-link dm-more" data-action="toggle-meal-items" data-id="' + SH.esc(m.id) + '" aria-expanded="' + (expanded ? 'true' : 'false') + '">' + (expanded ? '收起食物' : '显示更多（还有 ' + hiddenCount + ' 种）') + ' ' + ic(expanded ? 'chevronUp' : 'chevronDown', 14) + '</button>' : '') +
-      '<div class="dm-foot"><span>' + m.items.length + ' 种食物' + (m.source === 'ai' ? ' · AI 估算' : m.source === 'sample' ? ' · 示例' : '') + '</span><button type="button" data-action="open-meal-detail" data-id="' + SH.esc(m.id) + '">营养详情 ' + ic('chevronRight', 13) + '</button></div></section>';
+      '<div class="dm-foot"><span>' + m.items.length + ' 种食物' + (m.source === 'ai' ? ' · AI 估算' : m.source === 'template' ? ' · 常吃模板' : m.source === 'barcode' ? ' · 条码' : m.source === 'label' ? ' · 成分表' : m.source === 'sample' ? ' · 示例' : '') + '</span><span class="dm-foot-actions"><button type="button" data-action="repeat-meal" data-id="' + SH.esc(m.id) + '">' + ic('repeat', 12) + ' 再吃一顿</button><button type="button" data-action="open-meal-detail" data-id="' + SH.esc(m.id) + '">详情 ' + ic('chevronRight', 13) + '</button></span></div></section>';
   }
   function emptyDiaryHTML() {
-    return '<div class="empty-card"><span class="empty-art">' + ic('bowl', 36) + '</span><h3>这一天还没有记录</h3><p>拍张照片让 AI 逐项拆解，或者手动记下第一口。</p>' +
+    return '<div class="empty-card"><span class="empty-art">' + ic('bowl', 36) + '</span><h3>这一天还没有记录</h3><p>拍张照片让 AI 逐项拆解，或直接从常吃模板一键记账。</p>' +
       '<div class="empty-actions"><button type="button" class="btn-primary btn-sm-wide" data-action="quick-scan">' + ic('camera', 17) + ' 去识餐</button>' +
-      '<button type="button" class="btn-secondary btn-sm-wide" data-action="open-manual-meal">手动记录</button></div></div>';
+      '<button type="button" class="btn-secondary btn-sm-wide" data-action="open-templates">' + ic('bookmark', 16) + ' 常吃模板</button></div></div>';
+  }
+  function diaryStatsHTML() {
+    const days = ui.dietPeriodDays === 30 ? 30 : 7;
+    const stats = SH.dietPeriodStats(days);
+    const goal = state.goals;
+    return [
+      '<div class="period-switch-row"><div class="workout-tabs" role="group" aria-label="饮食统计周期"><button type="button" class="workout-tab' + (days === 7 ? ' active' : '') + '" data-action="set-diet-period" data-days="7">近 7 天</button><button type="button" class="workout-tab' + (days === 30 ? ' active' : '') + '" data-action="set-diet-period" data-days="30">近 30 天</button></div></div>',
+      '<section class="info-card diet-stats-card"><div class="card-head"><div><p class="kicker">PERIOD OVERVIEW</p><h3>近 ' + days + ' 天营养表现</h3></div><span class="status-pill on">达标率 ' + stats.targetRate + '%</span></div>',
+      '<div class="workout-stats"><div class="workout-stat"><span>日均摄入</span><strong>' + SH.fmtKcal(stats.avgCal) + '<small>kcal</small></strong></div>',
+      '<div class="workout-stat"><span>记录天数</span><strong>' + stats.activeDays + '<small>/' + days + '天</small></strong></div>',
+      '<div class="workout-stat"><span>日均结余</span><strong>' + (stats.avgDeficit >= 0 ? '+' : '') + SH.fmtKcal(stats.avgDeficit) + '<small>kcal</small></strong></div></div>',
+      '<div class="summary-macros">' + summaryMacroHTML('日均蛋白', stats.avgProtein, goal.protein, SH.RGB.protein) + summaryMacroHTML('日均碳水', stats.avgCarbs, goal.carbs, SH.RGB.carbs) + summaryMacroHTML('日均脂肪', stats.avgFat, goal.fat, SH.RGB.fat) + '</div>',
+      '<div class="chart-section-block"><div class="workout-chart-head"><span>每日摄入与热量目标</span><small>绿=达标 · 橙=超预算</small></div>' + dietCaloriesChartHTML(stats, goal.calories) + '</div>',
+      '<div class="chart-section-block"><div class="workout-chart-head"><span>热量缺口 vs 体重变化</span><small>双轴对照</small></div>' + deficitWeightChartHTML(stats) + '</div>',
+      '<button type="button" class="btn-primary btn-block ai-review-btn" data-action="ai-diet-review" data-days="' + days + '">' + ic('sparkles', 17) + ' 一键让 AI 生成近 ' + days + ' 天饮食复盘</button>',
+      '</section>'
+    ].join('');
   }
   function diaryHTML() {
     const sel = ui.selectedDate, today = SH.todayKey();
@@ -865,20 +916,24 @@
     const pct = budget > 0 ? totals.calories / budget : 0;
     const meals = SH.mealsOn(sel).slice().sort((a, b) => a.time.localeCompare(b.time) || a.createdAt - b.createdAt);
     const over = totals.calories > mathLimit(budget);
+    const isStats = ui.diaryView === 'stats';
     return [
       '<div class="page diary-page">',
-      '<header class="page-head"><div><p class="kicker">FOOD DIARY</p><h1>饮食记录</h1></div><button type="button" class="round-add" data-action="open-manual-meal" aria-label="手动添加食物">' + ic('plus', 22) + '</button></header>',
-      weekStripHTML(),
-      (sel !== today ? '<div class="back-today-row"><span>正在查看 ' + SH.dateFullLabel(sel) + '</span><button type="button" class="back-today" data-action="go-today">回到今天</button></div>' : ''),
-      '<section class="day-summary" aria-label="当日营养汇总"><div class="summary-top"><div><p class="kicker">当日摄入</p><div class="summary-kcal"><strong>' + SH.fmtKcal(totals.calories) + '</strong><span>/ ' + SH.fmtKcal(budget) + ' kcal</span></div>' +
-      '<p class="summary-goal">目标 ' + SH.fmtKcal(goal.calories) + ' kcal' + (burn > 0 ? ' · 运动 +' + SH.fmtKcal(burn) : '') + '</p></div>',
-      '<div class="summary-remain' + (remaining < 0 ? ' over' : '') + '"><span>' + (remaining >= 0 ? '还可摄入' : '已超出') + '</span><strong>' + SH.fmtKcal(Math.abs(remaining)) + '</strong><small>kcal</small></div></div>',
-      '<div class="summary-progress"><span class="' + (over ? 'over' : '') + '" style="width:' + (SH.clamp(pct, 0, 1) * 100).toFixed(1) + '%"></span></div>',
-      '<div class="summary-macros">' + summaryMacroHTML('蛋白质', totals.protein, goal.protein, SH.RGB.protein) + summaryMacroHTML('碳水', totals.carbs, goal.carbs, SH.RGB.carbs) + summaryMacroHTML('脂肪', totals.fat, goal.fat, SH.RGB.fat) + '</div></section>',
-      '<div class="section-head diary-subhead"><h2>' + (sel === today ? '今天的食物' : SH.dateLabel(sel, false) + '的食物') + '</h2><span class="count-label">' + meals.length + ' 餐 · ' + totals.count + ' 种食物</span></div>',
-      (meals.length ? meals.map(diaryMealHTML).join('') : emptyDiaryHTML()),
-      '<button type="button" class="btn-secondary btn-block manual-add-btn" data-action="open-manual-meal">' + ic('plus', 18) + ' 手动记一餐</button>',
-      '<p class="diary-note">' + ic('info', 13) + ' 保存前点任意食物，可以调整估重、热量或三大营养素。</p>',
+      '<header class="page-head"><div><p class="kicker">FOOD DIARY</p><h1>饮食记录</h1></div><div class="head-inline-actions"><button type="button" class="pill-btn ghost sm" data-action="open-templates">' + ic('bookmark', 14) + ' 模板</button><button type="button" class="round-add" data-action="open-manual-meal" aria-label="手动添加食物">' + ic('plus', 22) + '</button></div></header>',
+      '<div class="diary-mode-tabs" role="tablist"><button type="button" class="diary-mode-tab' + (!isStats ? ' active' : '') + '" data-action="set-diary-view" data-view="day">' + ic('calendar', 15) + ' 按日记录</button><button type="button" class="diary-mode-tab' + (isStats ? ' active' : '') + '" data-action="set-diary-view" data-view="stats">' + ic('chart', 15) + ' 周期统计</button></div>',
+      isStats ? diaryStatsHTML() : [
+        weekStripHTML(),
+        (sel !== today ? '<div class="back-today-row"><span>正在查看 ' + SH.dateFullLabel(sel) + '</span><button type="button" class="back-today" data-action="go-today">回到今天</button></div>' : ''),
+        '<section class="day-summary" aria-label="当日营养汇总"><div class="summary-top"><div><p class="kicker">当日摄入</p><div class="summary-kcal"><strong>' + SH.fmtKcal(totals.calories) + '</strong><span>/ ' + SH.fmtKcal(budget) + ' kcal</span></div>' +
+        '<p class="summary-goal">目标 ' + SH.fmtKcal(goal.calories) + ' kcal' + (burn > 0 ? ' · 运动 +' + SH.fmtKcal(burn) : '') + '</p></div>',
+        '<div class="summary-remain' + (remaining < 0 ? ' over' : '') + '"><span>' + (remaining >= 0 ? '还可摄入' : '已超出') + '</span><strong>' + SH.fmtKcal(Math.abs(remaining)) + '</strong><small>kcal</small></div></div>',
+        '<div class="summary-progress"><span class="' + (over ? 'over' : '') + '" style="width:' + (SH.clamp(pct, 0, 1) * 100).toFixed(1) + '%"></span></div>',
+        '<div class="summary-macros">' + summaryMacroHTML('蛋白质', totals.protein, goal.protein, SH.RGB.protein) + summaryMacroHTML('碳水', totals.carbs, goal.carbs, SH.RGB.carbs) + summaryMacroHTML('脂肪', totals.fat, goal.fat, SH.RGB.fat) + '</div></section>',
+        '<div class="section-head diary-subhead"><h2>' + (sel === today ? '今天的食物' : SH.dateLabel(sel, false) + '的食物') + '</h2><span class="count-label">' + meals.length + ' 餐 · ' + totals.count + ' 种食物</span></div>',
+        (meals.length ? meals.map(diaryMealHTML).join('') : emptyDiaryHTML()),
+        '<button type="button" class="btn-secondary btn-block manual-add-btn" data-action="open-manual-meal">' + ic('plus', 18) + ' 手动记一餐</button>',
+        '<p class="diary-note">' + ic('info', 13) + ' 点「再吃一顿」0 Token 一键复用历史餐次；点任意食物可精确调整。</p>'
+      ].join(''),
       '</div>'
     ].join('');
   }
@@ -946,8 +1001,13 @@
       scanPlateArtHTML(),
       '<div class="scan-intro-copy"><h2>这一餐，交给我整理</h2><p>拍一张照片，或粘贴其他 AI 的识图结果；食刻逐项拆解热量与营养。</p></div>',
       '<button type="button" class="btn-primary btn-block btn-lg" data-action="choose-photo">' + ic('camera', 21) + ' 拍照或选择照片</button>',
-      '<button type="button" class="btn-secondary btn-block scan-paste-btn" data-action="open-paste-ai">' + ic('edit', 18) + ' 粘贴 AI 识图结果</button>',
-      '<p class="scan-caption">光线充足、从斜上方拍全餐盘，估算会更准。</p>',
+      '<div class="scan-sub-grid">',
+      '<button type="button" class="btn-secondary scan-sub-btn" data-action="open-barcode">' + ic('barcode', 17) + ' 扫条码 / 包装库</button>',
+      '<button type="button" class="btn-secondary scan-sub-btn" data-action="pick-label">' + ic('scanText', 17) + ' 拍营养成分表</button>',
+      '<button type="button" class="btn-secondary scan-sub-btn" data-action="open-templates">' + ic('bookmark', 17) + ' 常吃模板 (' + (state.mealTemplates ? state.mealTemplates.length : 0) + ')</button>',
+      '<button type="button" class="btn-secondary scan-sub-btn" data-action="open-paste-ai">' + ic('edit', 17) + ' 粘贴 AI 文字</button>',
+      '</div>',
+      '<p class="scan-caption">常吃餐次 0 Token 一键复用；包装食品支持扫码或拍背面营养成分表精准换算。</p>',
       '</section>',
       (api.configured ? modelStripHTML() : configBannerHTML()),
       (state.isDemo ? '<button type="button" class="sample-link" data-action="try-example-scan"><span class="sample-link-icon">' + ic('bowl', 19) + '</span><span><strong>没有合适的照片？</strong><small>看看一份中式家常套餐的识别示例</small></span>' + ic('chevronRight', 17) + '</button>' : ''),
@@ -1182,18 +1242,22 @@
   }
   function chatComposerHTML() {
     const isThread = ui.chatView === 'thread';
+    const actionBtn = ui.chatSending
+      ? '<button type="button" class="send-btn stop-btn" id="chatStop" data-action="stop-chat-stream" aria-label="停止生成">' + ic('stop', 18) + '</button>'
+      : '<button type="submit" class="send-btn" id="chatSend" aria-label="发送消息"' + (!ui.chatDraft.trim() ? ' disabled' : '') + '>' + ic('send', 20) + '</button>';
     return '<div class="chat-composer">' + chatSuggestionsHTML() +
       ((!api.configured && isThread) ? '<button type="button" class="composer-config" data-action="open-settings">' + ic('key', 15) + ' 尚未配置 AI 服务，点此填写 API Key ' + ic('chevronRight', 14) + '</button>' : '') +
-      '<p class="chat-disclaimer">' + ic('shield', 12) + ' AI 回复仅供日常参考；医疗、法律等专业问题请咨询相应专业人士</p>' +
-      '<form class="composer" data-form="chat" autocomplete="off"><textarea id="chatInput" rows="1" maxlength="1000" placeholder="' + (isThread ? '继续聊，或问任何问题…' : '问任何问题，或从上面的对话入口开始…') + '" aria-label="输入消息"' + (ui.chatSending ? ' disabled' : '') + '>' + SH.esc(ui.chatDraft) + '</textarea>' +
-      '<button type="submit" class="send-btn" id="chatSend" aria-label="发送消息"' + (ui.chatSending || !ui.chatDraft.trim() ? ' disabled' : '') + '>' + ic('send', 20) + '</button></form></div>';
+      '<p class="chat-disclaimer">' + ic('shield', 12) + ' 支持流式输出与「一键记餐/记运动/调目标」行动卡片；医疗等专业问题请咨询专业人士</p>' +
+      '<form class="composer" data-form="chat" autocomplete="off"><textarea id="chatInput" rows="1" maxlength="1000" placeholder="' + (isThread ? '继续聊，或说“刚吃了一碗牛肉面帮我记一下”…' : '问任何问题，或从上面的对话入口开始…') + '" aria-label="输入消息"' + (ui.chatSending ? ' disabled' : '') + '>' + SH.esc(ui.chatDraft) + '</textarea>' +
+      actionBtn + '</form></div>';
   }
   function chatThreadHTML() {
     const thread = getChatThread(ui.chatThreadId);
     if (!thread) return chatHubHTML();
     const messages = chatThreadMessages(thread.id);
     const statusText = api.configured ? '已连接' : '未配置';
-    const typing = (ui.chatSending && ui.chatSendingThread === thread.id) ? '<div class="msg-row assistant typing-row"><span class="msg-avatar">' + ic('sprout', 15) + '</span><div class="msg-bubble assistant-bubble typing-bubble"><span class="typing-dots"><i></i><i></i><i></i></span><span>正在回复…</span></div></div>' : '';
+    const hasStreamingMsg = messages.some((m) => m._streaming);
+    const typing = (ui.chatSending && ui.chatSendingThread === thread.id && !hasStreamingMsg) ? '<div class="msg-row assistant typing-row"><span class="msg-avatar">' + ic('sprout', 15) + '</span><div class="msg-bubble assistant-bubble typing-bubble"><span class="typing-dots"><i></i><i></i><i></i></span><span>正在思考…</span></div></div>' : '';
     return [
       '<div class="chat-page chat-thread-page">',
       '<header class="chat-header chat-thread-header"><div class="chat-thread-title"><button type="button" class="icon-btn chat-back-btn" data-action="open-chat-hub" aria-label="返回对话列表">' + ic('arrowLeft', 18) + '</button>' +
@@ -1201,7 +1265,7 @@
       '<div class="chat-head-right"><span class="status-pill' + (api.configured ? ' on' : '') + '"><i></i>' + statusText + '</span><button type="button" class="icon-btn" data-action="open-chat-hub" aria-label="新建对话" title="对话列表 / 新建">' + ic('plus', 18) + '</button></div></header>',
       '<div class="chat-scroll" id="chatScroll">',
       (messages.length ? '<div class="chat-messages">' + messages.map(chatMessageHTML).join('') + typing + '</div>' :
-        '<div class="chat-empty chat-empty-simple"><h2>直接开始聊吧</h2><p class="chat-intro">输入任何问题，或返回对话列表选择一个入口。</p></div>'),
+        '<div class="chat-empty chat-empty-simple"><h2>直接开始聊吧</h2><p class="chat-intro">输入任何问题，或直接告诉我你吃了什么、练了什么，我可以生成一键记账卡片。</p></div>'),
       '</div>',
       chatComposerHTML(),
       '</div>'
@@ -1214,7 +1278,7 @@
     if (m.error) {
       return '<div class="msg-row assistant"><span class="msg-avatar">' + ic('sprout', 15) + '</span><div class="msg-bubble assistant-bubble msg-error-bubble"><strong>没有收到回复</strong><p>' + SH.esc(m.errorMessage || '请稍后再试。') + '</p><button type="button" data-action="retry-chat" data-id="' + SH.esc(m.id) + '">' + ic('refresh', 14) + ' 重试</button></div></div>';
     }
-    return '<div class="msg-row assistant"><span class="msg-avatar">' + ic('sprout', 15) + '</span><div class="msg-bubble assistant-bubble md">' + renderMarkdown(m.content) + '</div></div>';
+    return '<div class="msg-row assistant" data-msg-id="' + SH.esc(m.id) + '"><span class="msg-avatar">' + ic('sprout', 15) + '</span><div class="msg-bubble assistant-bubble md">' + renderCoachMd(m.content, { msgId: m.id, appliedActions: m.appliedActions }) + (m._streaming ? '<span class="stream-cursor"></span>' : '') + '</div></div>';
   }
   function chatHTML() {
     if (ui.chatView === 'thread' && getChatThread(ui.chatThreadId)) return chatThreadHTML();
@@ -1377,6 +1441,7 @@
       '<span class="bmi-tag">' + (m.bmi != null ? SH.esc(m.bmiLabel) : '待完善') + '</span></div></div>' +
       '<div class="body-mini"><span>目标体重</span><strong>' + (p.targetWeight ? SH.fmt1(p.targetWeight) + ' kg' : '—') + '</strong></div></div>' +
       '<div class="body-stat-row"><div><span>当前体重</span><strong>' + (m.weight ? SH.fmt1(m.weight) + ' kg' : '—') + '</strong></div><div><span>身高</span><strong>' + (p.height ? SH.fmt1(p.height) + ' cm' : '—') + '</strong></div><div><span>当前阶段</span><strong>' + SH.esc(m.phase) + '</strong></div></div>' +
+      ((m.bodyFat != null || m.waist != null) ? '<div class="body-extra-row">' + (m.bodyFat != null ? '<span>体脂率 <strong>' + SH.fmt1(m.bodyFat) + '%</strong></span>' : '') + (m.waist != null ? '<span>腰围 <strong>' + SH.fmt1(m.waist) + ' cm</strong></span>' : '') + '</div>' : '') +
       '<div class="metabolism-row"><div><span>基础代谢 <em>BMR</em></span><strong>' + (m.bmr ? SH.fmtInt(m.bmr) : '—') + '<small> kcal</small></strong></div><div><span>每日消耗 <em>TDEE</em></span><strong>' + (m.tdee ? SH.fmtInt(m.tdee) : '—') + '<small> kcal</small></strong></div></div>' +
       '<p class="card-note">' + (complete ? '按 Mifflin–St Jeor 公式估算，活动水平：' + act.label + '。' : '完善性别、年龄、身高和当前体重后，可查看 BMI 与每日消耗估算。' + (m.bmi != null ? '补全年龄后可估算代谢。' : '')) + ' BMI 只作日常参考，不区分肌肉与脂肪。</p></section>';
   }
@@ -1492,7 +1557,7 @@
         (v.workouts.length > 3 ? '<button type="button" class="more-link" data-action="toggle-workouts">' + (ui.showAllWorkouts ? '收起记录' : '查看全部 ' + v.workouts.length + ' 条') + ' ' + ic(ui.showAllWorkouts ? 'chevronUp' : 'chevronDown', 14) + '</button>' : '')
       : '<div class="workout-empty"><span class="workout-empty-icon">' + ic('dumbbell', 22) + '</span><p>' + emptyText + '还没有训练记录。哪怕只是散步 20 分钟，也值得记下来。</p><button type="button" class="pill-btn" data-action="open-workout">' + ic('plus', 13) + ' 记一次运动</button></div>';
     return '<section class="section home-workout-section" aria-label="运动记录"><div class="section-head home-workout-head"><div><p class="kicker">TRAINING LOG</p><h2>运动记录</h2></div>' +
-      '<button type="button" class="pill-btn ghost" data-action="open-workout">' + ic('plus', 14) + ' 记运动</button></div>' +
+      '<div class="head-inline-actions"><button type="button" class="pill-btn ghost sm" data-action="open-workout-ai">' + ic('sparkles', 13) + ' AI 识运动</button><button type="button" class="pill-btn ghost sm" data-action="open-workout">' + ic('plus', 13) + ' 记运动</button></div></div>' +
       '<div class="workout-panel"><div class="workout-tabs" role="group" aria-label="运动统计周期">' + tabs + '</div>' +
       '<div class="workout-period-nav"><button type="button" class="period-arrow" data-action="workout-prev" aria-label="上一' + v.periodWord + '">' + ic('chevronLeft', 16) + '</button>' +
       '<span class="workout-period-label">' + SH.esc(v.label) + '</span>' + (!v.isCurrent ? '<button type="button" class="period-today-link" data-action="workout-current">回到' + v.currentLabel + '</button>' : '') +
@@ -1534,13 +1599,21 @@
       weightCardHTML(),
       goalsCardHTML(),
       accountCardHTML(),
-      '<section class="info-card ai-card"><div class="card-head"><div><p class="kicker">AI CONNECTION</p><h3>AI 服务</h3></div><span class="status-pill' + (api.configured ? ' on' : '') + '"><i></i>' + (api.configured ? '已配置' : '未配置') + '</span></div>',
-      '<div class="ai-summary"><span class="ai-icon">' + ic('sparkles', 23) + '</span><span><strong>' + (api.configured ? SH.esc(api.model) : '连接你的大模型') + '</strong><small>' + (api.configured ? SH.esc(api.baseUrl) : '填写 API Key，解锁识餐和教练对话') + '</small></span></div>',
-      '<button type="button" class="btn-secondary btn-block" data-action="open-settings">' + (api.configured ? '管理 AI 服务' : '配置 AI 服务') + ' ' + ic('chevronRight', 16) + '</button>',
-      '<p class="card-note">API Key 只保存在这台设备，不写入备份，也不会发送给食刻。发起识餐或对话时，请求会直接发送到你填写的模型服务。</p></section>',
+      '<section class="info-card ai-card"><div class="card-head"><div><p class="kicker">AI CONNECTION</p><h3>AI 服务与偏好</h3></div><span class="status-pill' + (api.configured ? ' on' : '') + '"><i></i>' + (api.configured ? '已配置' : '未配置') + '</span></div>',
+      '<div class="ai-summary"><span class="ai-icon">' + ic('sparkles', 23) + '</span><span><strong>' + (api.configured ? SH.esc(api.model) : '连接你的大模型') + (api.visionSeparate ? ' · 独立识图' : '') + '</strong><small>' + (api.configured ? (api.visionSeparate ? '对话：' + SH.esc(api.baseUrl) + ' ｜ 识图：' + SH.esc(api.visionModel) : SH.esc(api.baseUrl)) : '填写 API Key，解锁识餐、识运动和流式教练') + '</small></span></div>',
+      '<div class="cloud-actions"><button type="button" class="btn-secondary" data-action="open-settings">' + ic('key', 15) + (api.configured ? ' 服务与密钥' : ' 配置服务') + '</button><button type="button" class="btn-secondary" data-action="open-ai-prefs">' + ic('sliders', 15) + ' 识餐偏好与参数</button></div>',
+      '<p class="card-note">支持对话模型与识图模型分服务商配置、识餐风格偏置（外食重油/减脂保守）及流式输出开关。</p></section>',
+      '<section class="info-card health-sync-card"><div class="card-head"><div><p class="kicker">DEVICE & REMINDERS</p><h3>健康互通与温和提醒</h3></div><span class="local-badge">' + ic('heart', 12) + ' ' + (Nutri.platform() === 'ios' ? 'HealthKit' : Nutri.platform() === 'android' ? 'Health Connect' : '本地') + '</span></div>',
+      '<div class="cloud-actions"><button type="button" class="btn-secondary" data-action="sync-system-health">' + ic('heart', 15) + ' 同步系统健康</button><button type="button" class="btn-secondary" data-action="open-reminders">' + ic('bell', 15) + ' 提醒设置' + (state.reminders && state.reminders.enabled ? ' · 已开' : '') + '</button></div>',
+      '<p class="card-note">Android 14+ 支持读取 Health Connect 步数与运动消耗，iOS 原生版支持 HealthKit；可开启三餐、饮水与称重温和提醒。</p></section>',
       '<section class="info-card data-card"><div class="card-head"><div><p class="kicker">YOUR DATA</p><h3>数据与隐私</h3></div><span class="local-badge">' + ic('lock', 13) + ' 本地优先</span></div>',
-      '<div class="data-actions"><button type="button" data-action="export-data">' + ic('download', 19) + '<span><strong>导出备份</strong><small>保存为 JSON 文件</small></span></button><button type="button" data-action="trigger-import">' + ic('upload', 18) + '<span><strong>导入备份</strong><small>恢复本地记录</small></span></button></div>',
-      '<p class="card-note">备份包含饮食、训练、体重与教练对话，不包含餐食照片和 API Key。导入备份会覆盖当前记录。</p>',
+      '<div class="data-actions export-grid-3">' +
+        '<button type="button" data-action="export-data">' + ic('download', 18) + '<span><strong>JSON 备份</strong><small>完整恢复用</small></span></button>' +
+        '<button type="button" data-action="export-csv">' + ic('table', 18) + '<span><strong>CSV 表格</strong><small>Excel 明细</small></span></button>' +
+        '<button type="button" data-action="export-md">' + ic('fileText', 18) + '<span><strong>MD 周期报告</strong><small>近 7 天复盘</small></span></button>' +
+        '<button type="button" data-action="trigger-import">' + ic('upload', 18) + '<span><strong>导入备份</strong><small>恢复 JSON</small></span></button>' +
+      '</div>',
+      '<p class="card-note">支持 JSON 全量备份、CSV 营养与运动明细表、Markdown 周报导出；备份不包含 API Key。</p>',
       '<button type="button" class="danger-link" data-action="clear-all">' + ic('trash', 16) + (cloud.auth ? ' 清空本机与云端记录' : ' 清空所有本地记录') + '</button></section>',
       pwaCardHTML(),
       aboutCardHTML(),
@@ -1716,6 +1789,7 @@
         '<span class="detail-food-right"><strong>' + SH.fmtKcalRange(it.caloriesMin, it.caloriesMax) + '</strong><span>' + ic('edit', 13) + '</span></span></button>').join('') + '</div>',
       (meal.tip ? '<div class="tip-card"><span class="tip-mark">' + ic('leaf', 18) + '</span><div><span class="kicker">食刻小贴士</span><p>' + SH.esc(meal.tip) + '</p></div></div>' : ''),
       (meal.note ? '<p class="detail-note">' + ic('info', 13) + ' 备注：' + SH.esc(meal.note) + '</p>' : ''),
+      '<div class="sheet-actions detail-actions"><button type="button" class="btn-secondary" data-action="save-meal-template" data-id="' + SH.esc(meal.id) + '">' + ic('bookmark', 16) + ' 存为模板</button><button type="button" class="btn-secondary" data-action="repeat-meal" data-id="' + SH.esc(meal.id) + '">' + ic('repeat', 16) + ' 再吃一顿</button></div>',
       '<div class="sheet-actions detail-actions"><button type="button" class="btn-secondary" data-action="add-food-to-meal" data-id="' + SH.esc(meal.id) + '">' + ic('plus', 17) + ' 添加食物</button><button type="button" class="btn-primary" data-action="close-sheet">完成</button></div>',
       '<button type="button" class="danger-link block-link" data-action="delete-meal" data-id="' + SH.esc(meal.id) + '">' + ic('trash', 15) + ' 删除这一餐</button>',
       '</div>'
@@ -1738,70 +1812,153 @@
   }
   function openSettingsSheet() {
     const firstRun = !api.configured && !api.baseUrl && !api.model;
-    ui.settings = { presetId: firstRun ? 'deepseek' : detectedPreset(), prefill: firstRun };
+    ui.settings = { presetId: firstRun ? 'deepseek' : detectedPreset(), prefill: firstRun, visionSeparate: !!api.visionSeparate };
     openSheet('settings', settingsHTML());
   }
   function settingsHTML() {
-    const preset = ui.settings && ui.settings.presetId || 'custom';
+    const preset = (ui.settings && ui.settings.presetId) || 'custom';
     const prefill = !!(ui.settings && ui.settings.prefill);
+    const visionSeparate = ui.settings && ui.settings.visionSeparate !== undefined ? !!ui.settings.visionSeparate : !!api.visionSeparate;
     const deepseek = SH.CONFIG_PRESETS.find((p) => p.id === 'deepseek') || {};
     const baseValue = api.baseUrl || (prefill ? deepseek.baseUrl : '');
     const modelValue = api.model || (prefill ? deepseek.model : '');
     const visionValue = api.visionModel || (prefill ? deepseek.visionModel : '');
-    const isNativeApp = Nutri.isNative();
+    const plat = Nutri.platform();
+    const keyStoreHint = plat === 'ios'
+      ? 'API Key 使用 iOS 系统钥匙串（Keychain）安全保存，不写入备份，也不会发送给食刻。'
+      : plat === 'android'
+        ? 'API Key 使用 Android Keystore（AES-256-GCM）加密保存，不写入备份，也不会发送给食刻。'
+        : '网页版/PWA 会把密钥保存在当前浏览器存储中，不写入备份；Android 与 iOS 原生端分别使用 Keystore / Keychain 加密。';
     return [
-      sheetHead('AI 服务设置', '使用你自己的 OpenAI 兼容 API。配置后，识餐与教练对话都直接连接该服务。'),
+      sheetHead('AI 服务设置', '支持任意 OpenAI 兼容 API，可分别为「对话」和「识图」配置不同服务商与密钥。'),
       '<form data-form="settings" novalidate>',
       '<div class="preset-scroll">' + SH.CONFIG_PRESETS.map((p) => '<button type="button" class="preset-chip' + (p.id === preset ? ' active' : '') + '" data-action="use-preset" data-preset="' + p.id + '">' + p.name + '</button>').join('') + '</div>',
-      '<p class="field-hint preset-hint">首次使用已默认选好 DeepSeek，只需要粘贴 API Key；也可以切换其它服务商。预设会填入地址与示例模型名，都可以手动修改；不同服务商的模型名称可能随时间变化。</p>',
-      '<div class="key-help-card"><div class="key-help-head"><span class="key-help-icon">' + ic('key', 17) + '</span><div><strong>还没有 API Key？</strong><small>不知道选哪家的话，可以先用 DeepSeek：注册 / 登录 → 按量充值 → API Keys → 创建并复制。</small></div></div>' +
-      '<a class="key-help-link" href="' + DEEPSEEK_API_URL + '" target="_blank" rel="noopener noreferrer" data-external-link>' + ic('key', 15) + ' 去 DeepSeek 开放平台获取 API Key ' + ic('arrowUpRight', 14) + '</a>' +
-      '<p class="key-help-note">API Key 按使用量计费，不是网页版会员；食刻不收取模型服务费用。Key 只保存在本机。</p></div>',
-      '<label class="form-row"><span class="field-label">API 地址</span><input class="input" id="setBaseUrl" name="baseUrl" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://api.openai.com/v1" value="' + SH.esc(baseValue) + '"></label>',
-      '<label class="form-row"><span class="field-label">API Key</span><div class="key-input-wrap"><input class="input" id="setApiKey" name="apiKey" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="' + (api.configured ? '已保存 ' + SH.esc(api.masked) + '，留空则不修改' : '粘贴你的 API Key') + '"><button type="button" class="key-toggle" data-action="toggle-key" aria-label="显示或隐藏 API Key">显示</button></div></label>',
-      (api.configured ? '<p class="key-saved">' + ic('shield', 14) + ' 已保存 ' + SH.esc(api.masked) + ' <button type="button" class="inline-danger" data-action="clear-key">移除密钥</button></p>' : ''),
-      '<label class="form-row"><span class="field-label">对话模型 <em>必填</em></span><input class="input" id="setModel" name="model" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="例如：gpt-4o-mini" value="' + SH.esc(modelValue) + '"></label>',
-      '<label class="form-row"><span class="field-label">识图模型</span><input class="input" id="setVisionModel" name="visionModel" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="留空则同对话模型" value="' + SH.esc(visionValue) + '"></label>',
-      '<p class="field-hint">识图模型必须支持图片输入。DeepSeek 官方 API 的 V4.1-Flash-1214 请选择 DeepSeek 预设，模型名填 <strong>deepseek-flash</strong>；App 会自动关闭深度思考并启用 JSON 输出。其他服务可填视觉版 Qwen-VL、gpt-4o-mini 或 Gemini Flash。API 地址末尾一般以 /v1 结尾，DeepSeek 可直接填 https://api.deepseek.com，也可以粘贴完整的 /chat/completions 地址。</p>',
+      '<p class="field-hint preset-hint">首次使用已默认选好 DeepSeek，粘贴 API Key 即可；也可切换其他服务商。</p>',
+      '<div class="key-help-card"><div class="key-help-head"><span class="key-help-icon">' + ic('key', 17) + '</span><div><strong>还没有 API Key？</strong><small>可以先用 DeepSeek：注册 → 按量充值 → API Keys → 创建并复制。</small></div></div>' +
+      '<a class="key-help-link" href="' + DEEPSEEK_API_URL + '" target="_blank" rel="noopener noreferrer" data-external-link>' + ic('key', 15) + ' 去 DeepSeek 开放平台获取 API Key ' + ic('arrowUpRight', 14) + '</a></div>',
+      '<label class="form-row"><span class="field-label">对话 API 地址</span><input class="input" id="setBaseUrl" name="baseUrl" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://api.openai.com/v1" value="' + SH.esc(baseValue) + '"></label>',
+      '<label class="form-row"><span class="field-label">对话 API Key</span><div class="key-input-wrap"><input class="input" id="setApiKey" name="apiKey" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="' + (api.configured ? '已保存 ' + SH.esc(api.masked) + '，留空则不修改' : '粘贴你的 API Key') + '"><button type="button" class="key-toggle" data-action="toggle-key" data-target="setApiKey" aria-label="显示或隐藏 API Key">显示</button></div></label>',
+      (api.configured ? '<p class="key-saved">' + ic('shield', 14) + ' 已保存对话密钥 ' + SH.esc(api.masked) + ' <button type="button" class="inline-danger" data-action="clear-key" data-slot="chat">移除密钥</button></p>' : ''),
+      '<label class="form-row"><span class="field-label">对话模型 <em>必填</em></span><input class="input" id="setModel" name="model" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="例如：deepseek-flash / gpt-4o-mini" value="' + SH.esc(modelValue) + '"></label>',
+      '<div class="toggle-card compact"><label class="toggle-row"><span><strong>识图使用独立服务商 / 密钥</strong><small>例如用 DeepSeek 聊天、用 Qwen-VL / Gemini / GPT-4o 识图</small></span><input type="checkbox" id="setVisionSeparate" name="visionSeparate"' + (visionSeparate ? ' checked' : '') + '></label></div>',
+      '<div id="visionSeparateFields" class="vision-separate-box"' + (visionSeparate ? '' : ' hidden') + '>',
+      '<label class="form-row"><span class="field-label">识图 API 地址 <em>独立模式必填</em></span><input class="input" id="setVisionBaseUrl" name="visionBaseUrl" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="例如：https://api.siliconflow.cn/v1" value="' + SH.esc(api.visionBaseUrl || '') + '"></label>',
+      '<label class="form-row"><span class="field-label">识图 API Key</span><div class="key-input-wrap"><input class="input" id="setVisionApiKey" name="visionApiKey" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="' + (api.visionMasked ? '已保存 ' + SH.esc(api.visionMasked) + '，留空不修改' : '粘贴识图服务商的 API Key') + '"><button type="button" class="key-toggle" data-action="toggle-key" data-target="setVisionApiKey">显示</button></div></label>',
+      (api.visionMasked ? '<p class="key-saved">' + ic('shield', 14) + ' 已保存识图密钥 ' + SH.esc(api.visionMasked) + ' <button type="button" class="inline-danger" data-action="clear-key" data-slot="vision">移除识图密钥</button></p>' : ''),
+      '<button type="button" class="btn-secondary btn-sm" data-action="test-connection" data-slot="vision">测试识图连接</button>',
+      '</div>',
+      '<label class="form-row"><span class="field-label">识图模型</span><input class="input" id="setVisionModel" name="visionModel" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="留空则同对话模型（需支持图片输入）" value="' + SH.esc(visionValue) + '"></label>',
       '<div id="connectionStatus" class="connection-status" role="status" aria-live="polite"></div>',
       '<p class="form-error" hidden></p>',
-      '<div class="sheet-actions"><button type="button" class="btn-secondary" data-action="test-connection">测试连接</button><button type="submit" class="btn-primary">保存设置</button></div>',
-      '<div class="privacy-note"><span>' + ic('lock', 17) + '</span><p>' + (isNativeApp ? 'API Key 使用 Android Keystore 加密后保存在本机，不写入备份，也不会发送给食刻。' : '网页版/主屏幕 App 会把密钥保存在当前浏览器存储中，不写入备份，也不会发送给食刻；Android 版使用系统 Keystore 加密。若从 Safari 添加到主屏幕，Safari 与主屏幕 App 的本地数据分开保存。') + '识餐和对话请求由 App 直接发送到你填写的 API 地址。</p></div>',
+      '<div class="sheet-actions"><button type="button" class="btn-secondary" data-action="test-connection" data-slot="chat">测试连接</button><button type="submit" class="btn-primary">保存设置</button></div>',
+      '<div class="privacy-note"><span>' + ic('lock', 17) + '</span><p>' + keyStoreHint + ' 识餐和对话请求由 App 直接发送到你填写的 API 地址。</p></div>',
       '</form>'
     ].join('');
   }
-  function openWorkoutSheet() {
+  function workoutSheetHTML() {
     const today = SH.todayKey();
     const date = ui.tab === 'diary' ? ui.selectedDate : today;
-    const html = [
-      sheetHead('记录一次运动', '流过的汗都值得被记下来。消耗热量可以填自己的运动手表数据，也可以直接留空用估算值。'),
-      '<form data-form="workout" novalidate>',
-      '<div class="form-row"><span class="field-label">运动类型</span><div class="workout-type-grid">' + Object.keys(SH.WORKOUT_TYPES).map((k, i) => {
-        const t = SH.WORKOUT_TYPES[k];
-        return '<label><input type="radio" name="type" value="' + k + '"' + (i === 0 ? ' checked' : '') + '><span style="--tone:' + t.tone + ';--ink:' + t.color + '">' + ic(t.icon, 20) + '<small>' + t.label + '</small></span></label>';
-      }).join('') + '</div></div>',
-      '<div class="form-grid"><label class="form-row"><span class="field-label">时长 <small>分钟</small></span><input class="input" id="workoutMinutes" name="minutes" type="number" inputmode="numeric" min="1" max="1440" step="1" placeholder="例如：30"></label>',
-      '<label class="form-row"><span class="field-label">消耗热量 <small>kcal · 可留空</small></span><input class="input" id="workoutCalories" name="calories" type="number" inputmode="numeric" min="0" max="10000" step="1" placeholder="自动估算"></label></div>',
-      '<p class="field-hint workout-estimate" id="workoutEstimate">填好运动类型和时长后，会按你的体重给出一个参考消耗。</p>',
-      '<label class="form-row"><span class="field-label">日期</span><input class="input" name="date" type="date" max="' + today + '" value="' + SH.esc(date) + '"></label>',
-      '<label class="form-row"><span class="field-label">备注 <small>可选</small></span><input class="input" name="note" maxlength="60" placeholder="例如：公园慢跑、下肢力量" autocomplete="off"></label>',
-      '<p class="form-error" hidden></p>',
-      '<div class="sheet-actions"><button type="button" class="btn-secondary" data-action="close-sheet">取消</button><button type="submit" class="btn-primary">保存训练</button></div>',
-      '</form>'
+    const mode = ui.workoutSheetTab || 'manual';
+    const wai = ui.workoutAi;
+    const tabs = '<div class="auth-tabs" role="tablist">' +
+      '<button type="button" class="auth-tab' + (mode === 'manual' ? ' active' : '') + '" data-action="set-workout-sheet-tab" data-mode="manual">手动填写</button>' +
+      '<button type="button" class="auth-tab' + (mode === 'text' ? ' active' : '') + '" data-action="set-workout-sheet-tab" data-mode="text">描述记运动</button>' +
+      '<button type="button" class="auth-tab' + (mode === 'image' ? ' active' : '') + '" data-action="set-workout-sheet-tab" data-mode="image">截图识运动</button>' +
+      '</div>';
+
+    if (mode === 'manual') {
+      return [
+        sheetHead('记录运动', '手动填写，或切换到「描述」「截图」让 AI 自动解析多条运动记录。'),
+        tabs,
+        '<form data-form="workout" novalidate>',
+        '<div class="form-row"><span class="field-label">运动类型</span><div class="workout-type-grid">' + Object.keys(SH.WORKOUT_TYPES).map((k, i) => {
+          const t = SH.WORKOUT_TYPES[k];
+          return '<label><input type="radio" name="type" value="' + k + '"' + (i === 0 ? ' checked' : '') + '><span style="--tone:' + t.tone + ';--ink:' + t.color + '">' + ic(t.icon, 20) + '<small>' + t.label + '</small></span></label>';
+        }).join('') + '</div></div>',
+        '<div class="form-grid"><label class="form-row"><span class="field-label">时长 <small>分钟</small></span><input class="input" id="workoutMinutes" name="minutes" type="number" inputmode="numeric" min="1" max="1440" step="1" placeholder="例如：30"></label>',
+        '<label class="form-row"><span class="field-label">消耗热量 <small>kcal · 可留空</small></span><input class="input" id="workoutCalories" name="calories" type="number" inputmode="numeric" min="0" max="10000" step="1" placeholder="自动估算"></label></div>',
+        '<p class="field-hint workout-estimate" id="workoutEstimate">填好运动类型和时长后，会按你的体重给出一个参考消耗。</p>',
+        '<label class="form-row"><span class="field-label">日期</span><input class="input" name="date" type="date" max="' + today + '" value="' + SH.esc(date) + '"></label>',
+        '<label class="form-row"><span class="field-label">备注 <small>可选</small></span><input class="input" name="note" maxlength="60" placeholder="例如：公园慢跑、下肢力量" autocomplete="off"></label>',
+        '<p class="form-error" hidden></p>',
+        '<div class="sheet-actions"><button type="button" class="btn-secondary" data-action="close-sheet">取消</button><button type="submit" class="btn-primary">保存训练</button></div>',
+        '</form>'
+      ].join('');
+    }
+
+    const parsedListHTML = wai.items && wai.items.length
+      ? '<div class="workout-ai-list">' +
+          (wai.summary ? '<p class="field-hint">' + ic('sparkles', 13) + ' ' + SH.esc(wai.summary) + '</p>' : '') +
+          wai.items.map((it, idx) => {
+            const wt = SH.WORKOUT_TYPES[it.type] || SH.WORKOUT_TYPES.other;
+            return '<div class="workout-ai-row">' +
+              '<input type="checkbox" class="workout-ai-check" data-index="' + idx + '"' + (it.selected !== false ? ' checked' : '') + '>' +
+              '<div class="workout-ai-main">' +
+                '<div class="workout-ai-head"><strong>' + wt.label + '</strong><span>' + SH.esc(it.date) + ' ' + SH.esc(it.time) + '</span></div>' +
+                '<div class="workout-ai-inputs">' +
+                  '<label>时长(分)<input type="number" class="input sm wai-min" data-index="' + idx + '" min="1" max="1440" value="' + it.minutes + '"></label>' +
+                  '<label>消耗(kcal)<input type="number" class="input sm wai-cal" data-index="' + idx + '" min="0" max="10000" value="' + it.calories + '"></label>' +
+                '</div>' +
+                '<input type="text" class="input sm wai-note" data-index="' + idx + '" maxlength="80" placeholder="备注（距离/配速/部位）" value="' + SH.esc(it.note || '') + '">' +
+              '</div></div>';
+          }).join('') +
+          '<div class="sheet-actions"><button type="button" class="btn-secondary" data-action="reset-workout-ai">重新识别</button><button type="button" class="btn-primary" data-action="save-workout-ai">' + ic('check', 16) + ' 保存已选运动</button></div>' +
+        '</div>'
+      : '';
+
+    if (mode === 'text') {
+      return [
+        sheetHead('文字描述记运动', '用自然语言描述今天的训练，AI 自动拆分为运动类型、时长与消耗热量。'),
+        tabs,
+        '<form data-form="workout-ai-text" novalidate>',
+        '<label class="form-row"><span class="field-label">描述你的运动</span><textarea class="input" id="workoutAiText" name="text" rows="3" maxlength="800" placeholder="例如：早上在公园慢跑 32 分钟跑了 5.2 公里，晚上做了 20 分钟核心拉伸"' + (wai.busy ? ' disabled' : '') + '>' + SH.esc(wai.text || '') + '</textarea></label>',
+        '<div class="quick-sample-chips"><button type="button" class="mini-chip" data-action="fill-workout-example">填入示例描述</button></div>',
+        (wai.status ? '<div class="connection-status loading"><span class="spinner small"></span><span>' + SH.esc(wai.status) + '</span></div>' : ''),
+        (wai.error ? '<div class="connection-status error"><span class="status-icon">' + ic('alert', 16) + '</span><span>' + SH.esc(wai.error) + '</span></div>' : ''),
+        '<p class="form-error" hidden></p>',
+        (!parsedListHTML ? '<div class="sheet-actions"><button type="button" class="btn-secondary" data-action="close-sheet">取消</button><button type="submit" class="btn-primary"' + (wai.busy ? ' disabled' : '') + '>' + (wai.busy ? '<span class="spinner small dark"></span> 解析中…' : ic('sparkles', 16) + ' AI 解析运动') + '</button></div>' : ''),
+        '</form>',
+        parsedListHTML
+      ].join('');
+    }
+
+    return [
+      sheetHead('截图识别运动', '上传 Keep、华为运动健康、Apple 健身、佳明或跑步机屏幕截图，AI 自动提取时长与消耗。'),
+      tabs,
+      '<div class="workout-img-box">',
+      (wai.preview
+        ? '<div class="scan-preview compact"><img src="' + SH.esc(wai.preview) + '" alt="运动截图"><div class="preview-actions"><button type="button" data-action="pick-workout-image">' + ic('image', 15) + ' 换一张</button><button type="button" data-action="clear-workout-image">' + ic('x', 15) + ' 移除</button></div></div>'
+        : '<button type="button" class="upload-drop-btn" data-action="pick-workout-image">' + ic('image', 24) + '<strong>选择运动 App 截图或拍照</strong><small>支持 Keep / Apple 健身 / 华为 / 佳明 / 跑步机屏幕</small></button>'),
+      '<label class="form-row"><span class="field-label">补充说明 <small>可选</small></span><input class="input" id="workoutAiNote" maxlength="100" placeholder="例如：昨天晚上的记录" value="' + SH.esc(wai.note || '') + '"></label>',
+      (wai.status ? '<div class="connection-status loading"><span class="spinner small"></span><span>' + SH.esc(wai.status) + '</span></div>' : ''),
+      (wai.error ? '<div class="connection-status error"><span class="status-icon">' + ic('alert', 16) + '</span><span>' + SH.esc(wai.error) + '</span></div>' : ''),
+      (!parsedListHTML ? '<div class="sheet-actions"><button type="button" class="btn-secondary" data-action="close-sheet">取消</button><button type="button" class="btn-primary" data-action="run-workout-ai-image"' + (wai.busy || !wai.preview ? ' disabled' : '') + '>' + (wai.busy ? '<span class="spinner small dark"></span> 识别中…' : ic('sparkles', 16) + ' 开始识别截图') + '</button></div>' : ''),
+      '</div>',
+      parsedListHTML
     ].join('');
-    openSheet('workout', html);
+  }
+  function openWorkoutSheet(initialMode) {
+    ui.workoutSheetTab = ['manual', 'text', 'image'].includes(initialMode) ? initialMode : 'manual';
+    if (initialMode !== 'keep') {
+      ui.workoutAi = { busy: false, mode: ui.workoutSheetTab, text: '', preview: null, note: '', status: '', error: '', items: [], summary: '' };
+    }
+    openSheet('workout', workoutSheetHTML());
   }
   function openWeightSheet() {
     const latest = SH.latestWeight(), today = SH.todayKey();
     const html = [
-      sheetHead('记录体重', '建议在晨起、空腹、如厕后测量。单次数字会波动，连续的趋势更有意义。'),
+      sheetHead('记录体重与围度', '建议晨起空腹测量。除体重外，也可以顺手记下体脂率和身体围度变化。'),
       '<form data-form="weight" novalidate>',
       '<div class="form-grid"><label class="form-row"><span class="field-label">日期</span><input class="input" name="date" type="date" max="' + today + '" value="' + today + '"></label>',
-      '<label class="form-row"><span class="field-label">体重 <small>kg</small></span><input class="input" name="weight" type="number" inputmode="decimal" min="20" max="350" step="0.1" placeholder="例如：56.8" value="' + (latest ? SH.fmt1(latest.weight) : '') + '"></label></div>',
-      '<label class="form-row"><span class="field-label">体脂率 <small>% · 可选</small></span><input class="input" name="bodyFat" type="number" inputmode="decimal" min="3" max="70" step="0.1" placeholder="没有测量可以留空"></label>',
-      '<p class="field-hint">同一天重复记录会更新当天的体重；所有记录都会保存在本机。</p>',
+      '<label class="form-row"><span class="field-label">体重 <small>kg · 必填</small></span><input class="input" name="weight" type="number" inputmode="decimal" min="20" max="350" step="0.1" placeholder="例如：56.8" value="' + (latest ? SH.fmt1(latest.weight) : '') + '"></label></div>',
+      '<div class="form-grid"><label class="form-row"><span class="field-label">体脂率 <small>% · 可选</small></span><input class="input" name="bodyFat" type="number" inputmode="decimal" min="3" max="70" step="0.1" placeholder="如 23.5" value="' + (latest && latest.bodyFat != null ? SH.fmt1(latest.bodyFat) : '') + '"></label>',
+      '<label class="form-row"><span class="field-label">腰围 <small>cm · 可选</small></span><input class="input" name="waist" type="number" inputmode="decimal" min="35" max="200" step="0.1" placeholder="如 67.5" value="' + (latest && latest.waist != null ? SH.fmt1(latest.waist) : '') + '"></label></div>',
+      '<div class="form-grid macro-form-grid"><label class="form-row"><span class="field-label">臀围 <small>cm</small></span><input class="input" name="hip" type="number" inputmode="decimal" min="45" max="220" step="0.1" placeholder="可选" value="' + (latest && latest.hip != null ? SH.fmt1(latest.hip) : '') + '"></label>',
+      '<label class="form-row"><span class="field-label">胸围 <small>cm</small></span><input class="input" name="chest" type="number" inputmode="decimal" min="45" max="200" step="0.1" placeholder="可选" value="' + (latest && latest.chest != null ? SH.fmt1(latest.chest) : '') + '"></label>',
+      '<label class="form-row"><span class="field-label">臂围 <small>cm</small></span><input class="input" name="arm" type="number" inputmode="decimal" min="12" max="75" step="0.1" placeholder="可选" value="' + (latest && latest.arm != null ? SH.fmt1(latest.arm) : '') + '"></label></div>',
+      '<p class="field-hint">同一天重复记录会更新当天数据；围度与体脂会随账号云同步。</p>',
       '<p class="form-error" hidden></p>',
-      '<div class="sheet-actions"><button type="button" class="btn-secondary" data-action="close-sheet">取消</button><button type="submit" class="btn-primary">保存体重</button></div></form>'
+      '<div class="sheet-actions"><button type="button" class="btn-secondary" data-action="close-sheet">取消</button><button type="submit" class="btn-primary">保存记录</button></div></form>'
     ].join('');
     openSheet('weight', html);
   }
@@ -1809,18 +1966,176 @@
     const g = state.goals;
     const hint = goalsMacroHint(g);
     const html = [
-      sheetHead('每日营养目标', '设定一个适合自己的日常范围。目标是用来校准方向，不是用来惩罚自己的。'),
+      sheetHead('每日营养与饮水目标', '设定适合自己的日常范围。运动消耗会自动计入当日可用能量。'),
       '<form data-form="goals" novalidate>',
-      '<label class="form-row"><span class="field-label">每日热量 <small>kcal</small></span><input class="input" id="goalCalories" name="calories" type="number" inputmode="numeric" min="800" max="6000" step="10" value="' + SH.fmtSmart(g.calories) + '"></label>',
+      '<div class="form-grid"><label class="form-row"><span class="field-label">每日热量 <small>kcal</small></span><input class="input" id="goalCalories" name="calories" type="number" inputmode="numeric" min="800" max="6000" step="10" value="' + SH.fmtSmart(g.calories) + '"></label>',
+      '<label class="form-row"><span class="field-label">每日饮水 <small>ml</small></span><input class="input" id="goalWater" name="waterMl" type="number" inputmode="numeric" min="500" max="6000" step="100" value="' + SH.fmtSmart(g.waterMl || 2000) + '"></label></div>',
       '<div class="form-grid macro-form-grid"><label class="form-row"><span class="field-label">蛋白质 <small>g</small></span><input class="input" id="goalProtein" name="protein" type="number" inputmode="decimal" min="20" max="400" step="1" value="' + SH.fmtSmart(g.protein) + '"></label>',
       '<label class="form-row"><span class="field-label">碳水 <small>g</small></span><input class="input" id="goalCarbs" name="carbs" type="number" inputmode="decimal" min="30" max="1000" step="1" value="' + SH.fmtSmart(g.carbs) + '"></label>',
       '<label class="form-row"><span class="field-label">脂肪 <small>g</small></span><input class="input" id="goalFat" name="fat" type="number" inputmode="decimal" min="15" max="300" step="1" value="' + SH.fmtSmart(g.fat) + '"></label></div>',
       '<p class="field-hint" id="goalsMacroHint">' + SH.esc(hint) + '</p>',
-      '<p class="field-hint">' + ic('info', 13) + ' 建议结合身体档案与专业意见调整，不建议长期采用极端低热量饮食。运动消耗会加入当日可用能量。</p>',
       '<p class="form-error" hidden></p>',
       '<div class="sheet-actions"><button type="button" class="btn-secondary" data-action="close-sheet">取消</button><button type="submit" class="btn-primary">保存目标</button></div></form>'
     ].join('');
     openSheet('goals', html);
+  }
+
+  // ---------- v2.0.0 新功能面板：常吃模板 / 条码 / 成分表 / 轻断食 / AI偏好 / 提醒 / 分享接管 ----------
+  function openTemplatesSheet() {
+    const list = (state.mealTemplates || []).slice().sort((a, b) => (b.useCount || 0) - (a.useCount || 0));
+    const body = list.length
+      ? '<div class="template-list">' + list.map((tpl) => {
+          const t = SH.sumItems(tpl.items);
+          const mt = SH.MEAL_TYPES[tpl.type] || SH.MEAL_TYPES.lunch;
+          return '<div class="template-row"><div class="template-main"><div class="template-head"><span class="type-badge" style="--badge-soft:' + mt.soft + ';--badge-ink:#405144">' + mt.label + '</span><strong>' + SH.esc(tpl.title) + '</strong></div>' +
+            '<small>' + tpl.items.map((x) => x.name).slice(0, 4).join(' · ') + ' · ' + SH.fmtKcal(t.calories) + ' kcal（蛋白 ' + SH.fmt1(t.protein) + 'g）</small></div>' +
+            '<div class="template-actions"><button type="button" class="pill-btn sm" data-action="use-meal-template" data-id="' + SH.esc(tpl.id) + '">一键记入</button>' +
+            '<button type="button" class="thread-mini danger" data-action="delete-meal-template" data-id="' + SH.esc(tpl.id) + '" aria-label="删除模板">' + ic('trash', 14) + '</button></div></div>';
+        }).join('') + '</div>'
+      : '<div class="hub-empty"><p>还没有常吃模板。点任意历史餐次的「营养详情 → 存为模板」，即可 0 Token 一键复用。</p></div>';
+    openSheet('templates', [
+      sheetHead('常吃食物与餐次模板', '点击「一键记入」即可 0 Token、1 秒把常用搭配记入今天。'),
+      body,
+      '<div class="sheet-actions"><button type="button" class="btn-primary btn-block" data-action="close-sheet">关闭</button></div>'
+    ].join(''));
+  }
+
+  function barcodeSheetHTML() {
+    const b = ui.barcode;
+    const list = searchLocalPackaged(b.query);
+    let resultHTML = '';
+    if (b.product) {
+      const item = scaleNutritionItem(b.product, b.eatenGrams);
+      const unit = b.product.unit === 'ml' ? 'ml' : 'g';
+      resultHTML = '<div class="barcode-result-card">' +
+        '<div class="barcode-res-head"><strong>' + SH.esc(b.product.name) + '</strong><span>' + (b.product.brand ? SH.esc(b.product.brand) + ' · ' : '') + (b.product.source === 'local' ? '离线库' : 'Open Food Facts') + '</span></div>' +
+        '<p class="field-hint">每 ' + b.product.basisGrams + unit + '：' + b.product.calories + ' kcal · 蛋白 ' + b.product.protein + 'g · 碳水 ' + b.product.carbs + 'g · 脂肪 ' + b.product.fat + 'g</p>' +
+        '<form data-form="save-barcode-meal" novalidate>' +
+        '<div class="form-grid"><label class="form-row"><span class="field-label">实际食用量 <small>' + unit + '</small></span><input class="input" id="barcodeGrams" name="grams" type="number" inputmode="decimal" min="1" max="5000" value="' + SH.fmtSmart(b.eatenGrams) + '"></label>' +
+        '<label class="form-row"><span class="field-label">餐次</span>' + mealRadioHTML('mealType', b.mealType) + '</label></div>' +
+        '<div class="barcode-calc-preview" id="barcodeCalcPreview">折合：<strong>' + item.calories + ' kcal</strong> · 蛋白 ' + item.protein + 'g · 碳水 ' + item.carbs + 'g · 脂肪 ' + item.fat + 'g</div>' +
+        '<div class="sheet-actions"><button type="button" class="btn-secondary" data-action="clear-barcode-result">重新查询</button><button type="submit" class="btn-primary">' + ic('check', 16) + ' 记入今日饮食</button></div>' +
+        '</form></div>';
+    }
+    return [
+      sheetHead('包装食品扫码 / 离线库', '支持摄像头实时扫码、输入 13 位条码或检索常见包装食品，精准按克数换算。'),
+      (b.scanning ? '<div class="barcode-cam-box"><video id="barcodeVideo" playsinline muted></video><button type="button" class="btn-secondary sm" data-action="stop-barcode-cam">停止扫码</button></div>' : ''),
+      '<form data-form="barcode-lookup" class="barcode-search-row" novalidate>',
+      '<input class="input" id="barcodeQuery" name="code" placeholder="输入条码数字或搜：牛奶/鸡胸/燕麦" value="' + SH.esc(b.query || '') + '">',
+      '<button type="submit" class="btn-primary sm"' + (b.loading ? ' disabled' : '') + '>' + (b.loading ? '查询中' : '查条码') + '</button>',
+      (canLiveScanBarcode() && !b.scanning ? '<button type="button" class="btn-secondary sm" data-action="start-barcode-cam">' + ic('barcode', 16) + '</button>' : ''),
+      '</form>',
+      (b.error ? '<div class="connection-status error"><span class="status-icon">' + ic('alert', 16) + '</span><span>' + SH.esc(b.error) + '</span></div>' : ''),
+      resultHTML,
+      (!b.product ? '<div class="local-food-list"><p class="field-hint">离线常见包装食品（点选即可按实际克数换算）：</p>' + list.map((f) =>
+        '<button type="button" class="local-food-item" data-action="pick-local-food" data-code="' + SH.esc(f.barcode) + '"><span><strong>' + SH.esc(f.name) + '</strong><small>' + SH.esc(f.brand) + ' · 每100' + f.unit + ' ' + f.calories + ' kcal</small></span><span class="mini-tag">默认 ' + f.defaultGrams + f.unit + '</span></button>'
+      ).join('') + '</div>' : ''),
+      '<button type="button" class="btn-secondary btn-block" data-action="pick-label">' + ic('scanText', 16) + ' 找不到？直接拍背面「营养成分表」</button>'
+    ].join('');
+  }
+  function openBarcodeSheet() {
+    ui.barcode = { query: '', loading: false, scanning: false, error: '', product: null, eatenGrams: 100, mealType: autoMealType() };
+    openSheet('barcode', barcodeSheetHTML());
+  }
+
+  function labelSheetHTML() {
+    const ls = ui.labelScan;
+    if (ls.busy) {
+      return [
+        sheetHead('正在读取营养成分表…', '自动识别每 100g/每份能量并把 kJ 换算为 kcal'),
+        (ls.preview ? '<div class="scan-preview compact"><img src="' + SH.esc(ls.preview) + '" alt="营养成分表"></div>' : ''),
+        '<div class="connection-status loading"><span class="spinner small"></span><span>正在调用视觉模型精准提取数字…</span></div>'
+      ].join('');
+    }
+    if (ls.error) {
+      return [
+        sheetHead('营养成分表识别未完成', ls.error),
+        (ls.preview ? '<div class="scan-preview compact"><img src="' + SH.esc(ls.preview) + '" alt="营养成分表"></div>' : ''),
+        '<div class="sheet-actions"><button type="button" class="btn-secondary" data-action="close-sheet">关闭</button><button type="button" class="btn-primary" data-action="pick-label">重新拍一张</button></div>'
+      ].join('');
+    }
+    if (!ls.parsed) return sheetHead('拍营养成分表', '请选择清晰的包装背面成分表照片。');
+    const p = ls.parsed;
+    const item = scaleNutritionItem(p, ls.eatenGrams);
+    return [
+      sheetHead('营养成分表提取结果', p.note || ('基准：每 ' + p.basisGrams + p.unit + ' ' + p.caloriesPerBasis + ' kcal')),
+      '<form data-form="save-label-meal" novalidate>',
+      '<label class="form-row"><span class="field-label">食品名称</span><input class="input" name="name" maxlength="44" value="' + SH.esc(p.productName) + '"></label>',
+      '<div class="form-grid"><label class="form-row"><span class="field-label">实际吃了多少 <small>' + p.unit + '</small></span><input class="input" id="labelGrams" name="grams" type="number" inputmode="decimal" min="1" max="5000" value="' + SH.fmtSmart(ls.eatenGrams) + '"></label>',
+      '<label class="form-row"><span class="field-label">餐次</span>' + mealRadioHTML('mealType', ls.mealType) + '</label></div>',
+      '<div class="barcode-calc-preview" id="labelCalcPreview">实际摄入：<strong>' + item.calories + ' kcal</strong> · 蛋白 ' + item.protein + 'g · 碳水 ' + item.carbs + 'g · 脂肪 ' + item.fat + 'g</div>',
+      '<div class="sheet-actions"><button type="button" class="btn-secondary" data-action="close-sheet">取消</button><button type="submit" class="btn-primary">' + ic('check', 16) + ' 记入今日饮食</button></div>',
+      '</form>'
+    ].join('');
+  }
+
+  function openFastingSheet() {
+    const f = state.fasting || SH.newFasting();
+    const fp = fastingProgress(f);
+    const plans = Object.keys(SH.FASTING_PLANS).map((k) => {
+      const p = SH.FASTING_PLANS[k];
+      return '<button type="button" class="preset-chip' + (f.plan === k ? ' active' : '') + '" data-action="select-fasting-plan" data-plan="' + k + '">' + p.label + '</button>';
+    }).join('');
+    const hist = (f.history || []).slice(-5).reverse().map((h) =>
+      '<div class="fast-hist-row"><span>' + SH.esc(h.plan) + ' · ' + SH.dateLabel(SH.dateKey(new Date(h.startedAt)), false) + '</span><strong>' + SH.fmt1(h.hours) + ' 小时</strong></div>'
+    ).join('');
+    openSheet('fasting', [
+      sheetHead('轻断食计时器', '温和自律，如感到头晕或不适请随时结束进食。'),
+      '<div class="fast-hero-box"><span>' + (fp.active ? '正在断食中' : '当前未开始') + '</span><strong>' + SH.esc(fp.elapsedText) + '</strong><small>' + SH.esc(fp.remainingText) + '</small><div class="wellness-bar fast lg"><span style="width:' + fp.pct + '%"></span></div></div>',
+      '<div class="form-row"><span class="field-label">选择断食方案</span><div class="preset-scroll">' + plans + '</div></div>',
+      '<div class="sheet-actions">' +
+        (fp.active
+          ? '<button type="button" class="btn-primary btn-block" data-action="stop-fasting">' + ic('check', 16) + ' 结束本次断食并记录</button>'
+          : '<button type="button" class="btn-primary btn-block" data-action="start-fasting">' + ic('timer', 16) + ' 开始 ' + SH.esc(f.plan) + ' 断食计时</button>') +
+      '</div>',
+      (hist ? '<div class="fast-hist"><h4>最近完成记录</h4>' + hist + '</div>' : '')
+    ].join(''));
+  }
+
+  function openAiPrefsSheet() {
+    const prefs = state.aiPrefs || SH.newAiPrefs();
+    openSheet('ai-prefs', [
+      sheetHead('识餐偏好与模型参数', '根据个人饮食习惯微调 AI 估算偏置和生成参数，会随云同步保存。'),
+      '<form data-form="ai-prefs" novalidate>',
+      '<label class="form-row"><span class="field-label">识餐估算风格</span><span class="select-wrap"><select class="input" name="scanStyle">' +
+        Object.keys(SH.SCAN_STYLES).map((k) => '<option value="' + k + '"' + (prefs.scanStyle === k ? ' selected' : '') + '>' + SH.SCAN_STYLES[k].label + '</option>').join('') +
+      '</select>' + ic('chevronDown', 15) + '</span></label>',
+      '<label class="form-row"><span class="field-label">自定义识餐长期提示 <small>可选，最多 200 字</small></span><textarea class="input" name="customScanNote" rows="2" maxlength="200" placeholder="例如：我不吃肥肉，常吃食堂小碗饭约150g">' + SH.esc(prefs.customScanNote || '') + '</textarea></label>',
+      '<div class="form-grid"><label class="form-row"><span class="field-label">识图 max_tokens</span><input class="input" name="visionMaxTokens" type="number" min="1024" max="16000" step="256" value="' + prefs.visionMaxTokens + '"></label>',
+      '<label class="form-row"><span class="field-label">对话 max_tokens</span><input class="input" name="chatMaxTokens" type="number" min="512" max="8192" step="128" value="' + prefs.chatMaxTokens + '"></label></div>',
+      '<div class="form-grid"><label class="form-row"><span class="field-label">对话温度 (0–1.5)</span><input class="input" name="chatTemp" type="number" min="0" max="1.5" step="0.05" value="' + prefs.chatTemp + '"></label>',
+      '<label class="form-row"><span class="field-label">深度思考策略</span><span class="select-wrap"><select class="input" name="thinkingMode"><option value="auto"' + (prefs.thinkingMode === 'auto' ? ' selected' : '') + '>自动（DeepSeek 关闭）</option><option value="off"' + (prefs.thinkingMode === 'off' ? ' selected' : '') + '>始终关闭思考</option><option value="on"' + (prefs.thinkingMode === 'on' ? ' selected' : '') + '>保留模型默认</option></select>' + ic('chevronDown', 15) + '</span></label></div>',
+      '<div class="toggle-card compact"><label class="toggle-row"><span><strong>教练流式逐字输出（SSE）</strong><small>开启后边生成边显示，可随时点停止按钮中断</small></span><input type="checkbox" name="streamEnabled"' + (prefs.streamEnabled !== false ? ' checked' : '') + '></label></div>',
+      '<div class="sheet-actions"><button type="button" class="btn-secondary" data-action="close-sheet">取消</button><button type="submit" class="btn-primary">保存偏好</button></div>',
+      '</form>'
+    ].join(''));
+  }
+
+  function openRemindersSheet() {
+    const r = state.reminders || SH.newReminders();
+    openSheet('reminders', [
+      sheetHead('本地温和提醒', '只在需要时轻轻提醒你记餐、喝水或称重；不发营销推送。'),
+      '<form data-form="reminders" novalidate>',
+      '<div class="toggle-card compact"><label class="toggle-row"><span><strong>开启每日本地提醒</strong><small>' + (Nutri.isNative() ? '由系统本地定时通知触发，离线可用' : '网页版将在开启页面时提供轻量提示；原生 App 支持系统通知') + '</small></span><input type="checkbox" name="enabled"' + (r.enabled ? ' checked' : '') + '></label></div>',
+      '<div class="form-grid macro-form-grid">' +
+        '<label class="form-row"><span class="field-label">早餐提醒</span><input class="input" name="breakfast" type="time" value="' + SH.esc(r.breakfast) + '"></label>' +
+        '<label class="form-row"><span class="field-label">午餐提醒</span><input class="input" name="lunch" type="time" value="' + SH.esc(r.lunch) + '"></label>' +
+        '<label class="form-row"><span class="field-label">晚餐提醒</span><input class="input" name="dinner" type="time" value="' + SH.esc(r.dinner) + '"></label>' +
+      '</div>',
+      '<div class="toggle-card compact"><label class="toggle-row"><span><strong>下午饮水提醒（15:00）</strong><small>若今日饮水不足目标一半则提醒补水</small></span><input type="checkbox" name="water"' + (r.water ? ' checked' : '') + '></label></div>',
+      '<div class="toggle-card compact"><label class="toggle-row"><span><strong>每周一晨起称重提醒（07:30）</strong><small>记录连续趋势，避免每日焦虑</small></span><input type="checkbox" name="weighIn"' + (r.weighIn ? ' checked' : '') + '></label></div>',
+      '<div class="sheet-actions"><button type="button" class="btn-secondary" data-action="close-sheet">取消</button><button type="submit" class="btn-primary">保存提醒</button></div>',
+      '</form>'
+    ].join(''));
+  }
+
+  function openSharedImageSheet(dataUrl) {
+    ui.sharedImagePreview = dataUrl;
+    openSheet('shared-image', [
+      sheetHead('收到分享的图片', '请选择要把这张图片识别为餐食还是运动记录'),
+      '<div class="scan-preview compact"><img src="' + SH.esc(dataUrl) + '" alt="分享的图片"></div>',
+      '<div class="sheet-actions"><button type="button" class="btn-primary" data-action="use-shared-for-meal">' + ic('camera', 16) + ' AI 识餐</button><button type="button" class="btn-secondary" data-action="use-shared-for-workout">' + ic('dumbbell', 16) + ' 识别运动截图</button></div>'
+    ].join(''));
   }
   function goalsMacroHint(g) {
     const kcal = SH.macroKcalTotal(g), diff = kcal - (Number(g.calories) || 0);
@@ -2044,7 +2359,7 @@
   async function startRecognition() {
     if (ui.scan.mode === 'loading') return;
     if (!ui.scan.preview) return;
-    if (!api.configured) {
+    if (!api.configured && !api.visionConfigured) {
       toast('先填写 API Key，再开始识餐。', 'info');
       openSettingsSheet();
       return;
@@ -2244,40 +2559,111 @@
     const text = String((res && res.error) || '') + ' ' + String((res && res.body) || '');
     return /response_format|json_object|thinking|reasoning_effort|unknown|unrecognized|unsupported|not support|extra|invalid.*(?:param|field)|bad request|未知|不支持|非法|参数/i.test(text);
   }
+  function shouldDisableThinkingFor(model, baseUrl) {
+    const mode = (state.aiPrefs && state.aiPrefs.thinkingMode) || 'auto';
+    if (mode === 'off') return true;
+    if (mode === 'on') return false;
+    return isDeepSeekModel(model) || String(baseUrl || '').toLowerCase().includes('deepseek.com');
+  }
   async function requestCoachReply(threadId) {
     const epoch = ui.dataEpoch || 0;
     if (!getChatThread(threadId)) { ui.chatSending = false; ui.chatSendingThread = null; return; }
     let replied = false, replyId = null;
+    const useStream = !state.aiPrefs || state.aiPrefs.streamEnabled !== false;
+    const disableThinking = shouldDisableThinkingFor(api.model, api.baseUrl);
     try {
-      const deepSeek = isDeepSeekModel(api.model);
-      let res = await Nutri.aiRequest('chat', JSON.stringify(SH.buildChatRequest(api.model, { disableThinking: deepSeek, sessionId: threadId })));
-      if (epoch !== (ui.dataEpoch || 0)) { ui.chatSending = false; ui.chatSendingThread = null; return; }
-      if ((!res || !res.ok) && deepSeek && isOptionalParamRejection(res)) {
-        // A third-party DeepSeek-compatible gateway may not know the `thinking` extension.
-        res = await Nutri.aiRequest('chat', JSON.stringify(SH.buildChatRequest(api.model, { disableThinking: false, sessionId: threadId })));
+      if (useStream) {
+        replyId = SH.uid('msg');
+        const now = Date.now();
+        const streamMsg = { id: replyId, role: 'assistant', content: '', ts: now, sessionId: threadId, appliedActions: [], _streaming: true };
+        state.chat.push(streamMsg);
+        const thread = getChatThread(threadId); if (thread) thread.updatedAt = now;
+        if (ui.tab === 'chat' && ui.chatView === 'thread' && ui.chatThreadId === threadId) { render(); requestAnimationFrame(scrollChatBottom); }
+
+        let lastPaint = 0;
+        const paintDelta = () => {
+          const tsNow = Date.now();
+          if (tsNow - lastPaint < 48) return;
+          lastPaint = tsNow;
+          const bubble = document.querySelector(`[data-msg-id="${replyId}"] .assistant-bubble`);
+          if (bubble) {
+            bubble.innerHTML = renderCoachMd(streamMsg.content, { msgId: replyId, appliedActions: [] }) + '<span class="stream-cursor"></span>';
+            scrollChatBottom();
+          }
+        };
+
+        const runStream = async (disableThinkFlag) => {
+          const body = SH.buildChatRequest(api.model, { disableThinking: disableThinkFlag, sessionId: threadId, stream: true });
+          const { streamId, promise } = Nutri.aiRequestStream('chat', JSON.stringify(body), {
+            onDelta: (delta) => {
+              if (epoch !== (ui.dataEpoch || 0) || !delta) return;
+              streamMsg.content += delta;
+              paintDelta();
+            }
+          });
+          activeStreamId = streamId;
+          const res = await promise;
+          activeStreamId = null;
+          return res;
+        };
+
+        let res = await runStream(disableThinking);
+        if (epoch !== (ui.dataEpoch || 0)) { ui.chatSending = false; ui.chatSendingThread = null; return; }
+        if ((!res || !res.ok) && disableThinking && isOptionalParamRejection(res)) {
+          streamMsg.content = '';
+          res = await runStream(false);
+        }
+        if (epoch !== (ui.dataEpoch || 0)) { ui.chatSending = false; ui.chatSendingThread = null; return; }
+        delete streamMsg._streaming;
+        if (!res || !res.ok) {
+          if (streamMsg.content.trim()) {
+            replied = true;
+          } else {
+            state.chat = state.chat.filter((m) => m.id !== replyId);
+            throw failureError(res);
+          }
+        } else {
+          if (!streamMsg.content && res.text) streamMsg.content = res.text;
+          if (!streamMsg.content.trim()) {
+            if (res.aborted) {
+              state.chat = state.chat.filter((m) => m.id !== replyId);
+            } else {
+              state.chat = state.chat.filter((m) => m.id !== replyId);
+              throw SH.appError(res.reasoning ? '模型只返回了思考过程，没有给出最终回复。请在 AI 偏好中关闭深度思考后重试。' : '模型没有返回可显示的内容，请重试。', 'EMPTY_RESPONSE');
+            }
+          } else {
+            replied = !res.aborted;
+          }
+        }
+      } else {
+        let res = await Nutri.aiRequest('chat', JSON.stringify(SH.buildChatRequest(api.model, { disableThinking, sessionId: threadId })));
+        if (epoch !== (ui.dataEpoch || 0)) { ui.chatSending = false; ui.chatSendingThread = null; return; }
+        if ((!res || !res.ok) && disableThinking && isOptionalParamRejection(res)) {
+          res = await Nutri.aiRequest('chat', JSON.stringify(SH.buildChatRequest(api.model, { disableThinking: false, sessionId: threadId })));
+        }
+        if (epoch !== (ui.dataEpoch || 0)) { ui.chatSending = false; ui.chatSendingThread = null; return; }
+        if (!res || !res.ok) throw failureError(res);
+        let payload;
+        try { payload = JSON.parse(res.body); }
+        catch (e) { throw SH.appError('AI 服务返回了无法识别的内容，请检查 API 地址是否正确。', 'BAD_PROVIDER_RESPONSE'); }
+        const info = SH.inspectAssistantPayload(payload);
+        if (!info.content) {
+          if (info.finishReason === 'length') throw SH.appError('模型的思考过程用完了输出额度，没有返回最终回复。请重试或关闭思考。', 'THINKING_TRUNCATED');
+          throw SH.appError(info.reasoning ? '模型只返回了思考过程，没有给出最终回复。' : '模型没有返回可显示的内容。', 'EMPTY_RESPONSE');
+        }
+        replyId = SH.uid('msg');
+        const now = Date.now();
+        state.chat.push({ id: replyId, role: 'assistant', content: info.content, appliedActions: [], ts: now, sessionId: threadId });
+        const thread = getChatThread(threadId); if (thread) thread.updatedAt = now;
+        replied = true;
       }
-      if (epoch !== (ui.dataEpoch || 0)) { ui.chatSending = false; ui.chatSendingThread = null; return; }
-      if (!res || !res.ok) throw failureError(res);
-      let payload;
-      try { payload = JSON.parse(res.body); }
-      catch (e) { throw SH.appError('AI 服务返回了无法识别的内容，请检查 API 地址是否正确。', 'BAD_PROVIDER_RESPONSE'); }
-      const info = SH.inspectAssistantPayload(payload);
-      if (!info.content) {
-        if (info.finishReason === 'length') throw SH.appError('模型的思考过程用完了输出额度，没有返回最终回复。请重试或更换非思考模型。', 'THINKING_TRUNCATED');
-        throw SH.appError(info.reasoning ? '模型只返回了思考过程，没有给出最终回复。请重试或更换非思考模型。' : '模型没有返回可显示的内容，请重试或更换模型。', 'EMPTY_RESPONSE');
-      }
-      const reply = info.content;
-      replyId = SH.uid('msg');
-      const now = Date.now();
-      state.chat.push({ id: replyId, role: 'assistant', content: reply, ts: now, sessionId: threadId });
-      const thread = getChatThread(threadId); if (thread) thread.updatedAt = now;
-      replied = true;
     } catch (e) {
       if (epoch !== (ui.dataEpoch || 0)) { ui.chatSending = false; ui.chatSendingThread = null; return; }
       const now = Date.now();
       state.chat.push({ id: SH.uid('msg'), role: 'assistant', content: '', error: true, errorMessage: (e && e.message) || '请求失败，请稍后再试。', ts: now, sessionId: threadId });
       const thread = getChatThread(threadId); if (thread) thread.updatedAt = now;
     } finally {
+      activeStreamId = null;
       if (epoch === (ui.dataEpoch || 0)) {
         ui.chatSending = false; ui.chatSendingThread = null; state.chatUpdatedAt = Date.now(); saveState();
         if (ui.tab === 'chat') { render(); if (ui.chatView === 'thread') requestAnimationFrame(scrollChatBottom); }
@@ -2382,33 +2768,191 @@
       toast('已记录' + t.label + ' · 消耗 ' + SH.fmtInt(workout.calories) + ' kcal');
       return;
     }
+    if (formName === 'cloud-security') {
+      const photoSync = fd.get('photoSync') != null;
+      const e2eeEnabled = fd.get('e2eeEnabled') != null;
+      const pass = String(fd.get('e2eePass') || '').trim();
+      if (e2eeEnabled && !pass && !getSavedPassphrase()) {
+        inlineFormError(form, '开启端到端加密必须填写至少 6 位的同步口令。'); return;
+      }
+      if (pass && pass.length < 6) {
+        inlineFormError(form, '同步加密口令至少需要 6 位字符。'); return;
+      }
+      if (pass) setSavedPassphrase(pass);
+      cloud.meta = Object.assign({}, cloud.meta || {}, { photoSync, e2eeEnabled });
+      persistCloudMeta();
+      closeSheet();
+      toast('同步选项已保存，正在同步…', 'info');
+      const r = await syncCloudNow({ silent: false });
+      if (!r.ok && cloud.error) toast(cloud.error, 'error');
+      return;
+    }
+    if (formName === 'change-password') {
+      const np = String(fd.get('newPassword') || '');
+      const cp = String(fd.get('confirmPassword') || '');
+      if (np.length < 6) { inlineFormError(form, '新密码至少需要 6 位字符。'); return; }
+      if (np !== cp) { inlineFormError(form, '两次输入的新密码不一致。'); return; }
+      try {
+        await changeCloudPassword(cloud, np);
+        form.reset();
+        toast('登录密码已更新');
+      } catch (e) { inlineFormError(form, (e && e.message) || '修改密码失败。'); }
+      return;
+    }
+    if (formName === 'ai-prefs') {
+      state.aiPrefs = SH.normalizeAiPrefs({
+        scanStyle: fd.get('scanStyle'),
+        customScanNote: fd.get('customScanNote'),
+        visionMaxTokens: fd.get('visionMaxTokens'),
+        chatMaxTokens: fd.get('chatMaxTokens'),
+        chatTemp: fd.get('chatTemp'),
+        thinkingMode: fd.get('thinkingMode'),
+        streamEnabled: fd.get('streamEnabled') != null,
+        updatedAt: Date.now()
+      });
+      saveState(); closeSheet(); render(); toast('识餐偏好与模型参数已保存');
+      return;
+    }
+    if (formName === 'reminders') {
+      state.reminders = SH.normalizeReminders({
+        enabled: fd.get('enabled') != null,
+        breakfast: fd.get('breakfast'),
+        lunch: fd.get('lunch'),
+        dinner: fd.get('dinner'),
+        water: fd.get('water') != null,
+        weighIn: fd.get('weighIn') != null,
+        updatedAt: Date.now()
+      });
+      saveState();
+      const res = await Nutri.setReminders(state.reminders);
+      closeSheet(); render();
+      toast(res && !res.ok ? (res.error || '提醒设置未生效') : (state.reminders.enabled ? '温和提醒已开启' : '提醒已关闭'));
+      return;
+    }
+    if (formName === 'workout-ai-text') {
+      const text = String(fd.get('text') || '').trim();
+      if (!text) { inlineFormError(form, '请先描述你做的运动，例如“慢跑 30 分钟”。'); return; }
+      if (!api.configured) { toast('请先配置 AI 服务', 'info'); openSettingsSheet(); return; }
+      ui.workoutAi.text = text; ui.workoutAi.busy = true; ui.workoutAi.error = ''; ui.workoutAi.status = '正在用 AI 解析运动记录…';
+      openSheet('workout', workoutSheetHTML());
+      try {
+        const res = await parseWorkoutWithAI({
+          mode: 'text', text, apiMeta: api, aiPrefs: state.aiPrefs,
+          onStatus: (s) => { ui.workoutAi.status = s; if (ui.sheet && ui.sheet.key === 'workout') openSheet('workout', workoutSheetHTML()); }
+        });
+        ui.workoutAi.busy = false; ui.workoutAi.status = '';
+        if (!res.isWorkout) { ui.workoutAi.error = res.reason; ui.workoutAi.items = []; }
+        else { ui.workoutAi.items = res.items; ui.workoutAi.summary = res.summary || ''; ui.workoutAi.error = ''; }
+      } catch (e) {
+        ui.workoutAi.busy = false; ui.workoutAi.status = ''; ui.workoutAi.error = (e && e.message) || '解析失败，请重试。';
+      }
+      if (ui.sheet && ui.sheet.key === 'workout') openSheet('workout', workoutSheetHTML());
+      return;
+    }
+    if (formName === 'barcode-lookup') {
+      const code = String(fd.get('code') || '').trim();
+      ui.barcode.query = code; ui.barcode.error = '';
+      if (!code) { openSheet('barcode', barcodeSheetHTML()); return; }
+      if (!/^[0-9]{8,14}$/.test(code.replace(/\s+/g, ''))) {
+        openSheet('barcode', barcodeSheetHTML());
+        return;
+      }
+      ui.barcode.loading = true;
+      openSheet('barcode', barcodeSheetHTML());
+      try {
+        const prod = await lookupBarcode(code);
+        ui.barcode.product = prod;
+        ui.barcode.eatenGrams = prod.defaultGrams || 100;
+        ui.barcode.error = '';
+      } catch (e) {
+        ui.barcode.product = null;
+        ui.barcode.error = (e && e.message) || '未找到该条码商品';
+      } finally {
+        ui.barcode.loading = false;
+        if (ui.sheet && ui.sheet.key === 'barcode') openSheet('barcode', barcodeSheetHTML());
+      }
+      return;
+    }
+    if (formName === 'save-barcode-meal') {
+      if (!ui.barcode.product) { closeSheet(); return; }
+      const grams = parseNumberInput(fd.get('grams'));
+      if (!Number.isFinite(grams) || grams < 1 || grams > 5000) { toast('请输入有效食用克数', 'error'); return; }
+      const mealType = SH.MEAL_TYPES[String(fd.get('mealType'))] ? String(fd.get('mealType')) : autoMealType();
+      if (!(await guardDemo())) return;
+      const item = scaleNutritionItem(ui.barcode.product, grams);
+      const today = SH.todayKey();
+      const meal = SH.normalizeMeal({
+        id: SH.uid('meal'), date: today, time: SH.nowTime(), type: mealType,
+        title: item.name, source: 'barcode', items: [item], createdAt: Date.now()
+      });
+      if (meal) state.meals.push(meal);
+      saveState(); closeSheet(); ui.tab = 'diary'; ui.selectedDate = today; ui.weekAnchor = today; ui.diaryView = 'day';
+      render(); toast('已记入包装食品「' + item.name + '」');
+      return;
+    }
+    if (formName === 'save-label-meal') {
+      if (!ui.labelScan.parsed) { closeSheet(); return; }
+      const grams = parseNumberInput(fd.get('grams'));
+      if (!Number.isFinite(grams) || grams < 1 || grams > 5000) { toast('请输入有效食用量', 'error'); return; }
+      const name = SH.cleanText(fd.get('name'), 44) || ui.labelScan.parsed.productName;
+      const mealType = SH.MEAL_TYPES[String(fd.get('mealType'))] ? String(fd.get('mealType')) : autoMealType();
+      if (!(await guardDemo())) return;
+      const item = scaleNutritionItem(Object.assign({}, ui.labelScan.parsed, { productName: name }), grams);
+      const today = SH.todayKey();
+      const meal = SH.normalizeMeal({
+        id: SH.uid('meal'), date: today, time: SH.nowTime(), type: mealType,
+        title: item.name, source: 'label', items: [item], createdAt: Date.now()
+      });
+      if (meal) state.meals.push(meal);
+      saveState(); closeSheet(); ui.tab = 'diary'; ui.selectedDate = today; ui.weekAnchor = today; ui.diaryView = 'day';
+      render(); toast('已按营养成分表精准记入「' + item.name + '」');
+      return;
+    }
     if (formName === 'weight') {
       const date = String(fd.get('date') || '');
       if (!SH.isDateKey(date) || date > SH.todayKey()) { inlineFormError(form, '请选择今天或更早的有效日期。'); return; }
       const weight = parseNumberInput(fd.get('weight'));
       if (!Number.isFinite(weight) || weight < 20 || weight > 350) { inlineFormError(form, '体重需在 20–350 kg 之间。'); return; }
-      const bfRaw = String(fd.get('bodyFat') || '').trim();
-      let bodyFat = null;
-      if (bfRaw !== '') { bodyFat = parseNumberInput(bfRaw); if (!Number.isFinite(bodyFat) || bodyFat < 3 || bodyFat > 70) { inlineFormError(form, '体脂率需在 3–70% 之间，或留空不填。'); return; } }
+      const optRead = (k, min, max, label) => {
+        const raw = String(fd.get(k) || '').trim();
+        if (raw === '') return { ok: true, val: null };
+        const n = parseNumberInput(raw);
+        if (!Number.isFinite(n) || n < min || n > max) return { ok: false, err: `${label}需在 ${min}–${max} 之间，或留空。` };
+        return { ok: true, val: SH.round1(n) };
+      };
+      const bf = optRead('bodyFat', 3, 70, '体脂率'); if (!bf.ok) { inlineFormError(form, bf.err); return; }
+      const waist = optRead('waist', 35, 200, '腰围'); if (!waist.ok) { inlineFormError(form, waist.err); return; }
+      const hip = optRead('hip', 45, 220, '臀围'); if (!hip.ok) { inlineFormError(form, hip.err); return; }
+      const chest = optRead('chest', 45, 200, '胸围'); if (!chest.ok) { inlineFormError(form, chest.err); return; }
+      const arm = optRead('arm', 12, 75, '臂围'); if (!arm.ok) { inlineFormError(form, arm.err); return; }
       if (!(await guardDemo())) return;
       const existing = state.weights.find((w) => w.date === date);
-      if (existing) { existing.weight = Math.round(weight * 10) / 10; existing.bodyFat = bodyFat == null ? null : Math.round(bodyFat * 10) / 10; existing.createdAt = Date.now(); }
-      else {
-        const w = SH.normalizeWeight({ id: SH.uid('weight'), date, weight: Math.round(weight * 10) / 10, bodyFat: bodyFat == null ? null : Math.round(bodyFat * 10) / 10, createdAt: Date.now() });
+      const now = Date.now();
+      if (existing) {
+        existing.weight = SH.round1(weight); existing.bodyFat = bf.val;
+        existing.waist = waist.val; existing.hip = hip.val; existing.chest = chest.val; existing.arm = arm.val;
+        existing.updatedAt = now;
+      } else {
+        const w = SH.normalizeWeight({
+          id: SH.uid('weight'), date, weight: SH.round1(weight), bodyFat: bf.val,
+          waist: waist.val, hip: hip.val, chest: chest.val, arm: arm.val, createdAt: now, updatedAt: now
+        });
         if (w) state.weights.push(w);
       }
-      saveState(); closeSheet(); render(); toast('体重已记录');
+      saveState(); closeSheet(); render(); toast('体重与身体记录已保存');
       return;
     }
     if (formName === 'goals') {
       const cal = parseNumberInput(fd.get('calories')), protein = parseNumberInput(fd.get('protein')), carbs = parseNumberInput(fd.get('carbs')), fat = parseNumberInput(fd.get('fat'));
+      const waterMl = parseNumberInput(fd.get('waterMl'));
       if (!Number.isFinite(cal) || cal < 800 || cal > 6000) { inlineFormError(form, '每日热量目标需在 800–6000 kcal 之间。'); return; }
       if (!Number.isFinite(protein) || protein < 20 || protein > 400) { inlineFormError(form, '蛋白质目标需在 20–400 g 之间。'); return; }
       if (!Number.isFinite(carbs) || carbs < 30 || carbs > 1000) { inlineFormError(form, '碳水目标需在 30–1000 g 之间。'); return; }
       if (!Number.isFinite(fat) || fat < 15 || fat > 300) { inlineFormError(form, '脂肪目标需在 15–300 g 之间。'); return; }
+      const safeWater = Number.isFinite(waterMl) && waterMl >= 500 && waterMl <= 6000 ? Math.round(waterMl) : ((state.goals && state.goals.waterMl) || 2000);
       if (!(await guardDemo())) return;
-      state.goals = { calories: Math.round(cal), protein: SH.round1(protein), carbs: SH.round1(carbs), fat: SH.round1(fat) };
-      saveState(); closeSheet(); render(); toast('每日营养目标已更新');
+      state.goals = { calories: Math.round(cal), protein: SH.round1(protein), carbs: SH.round1(carbs), fat: SH.round1(fat), waterMl: safeWater };
+      saveState(); closeSheet(); render(); toast('每日营养与饮水目标已更新');
       return;
     }
     if (formName === 'profile') {
@@ -2436,15 +2980,24 @@
     if (formName === 'settings') {
       let baseUrl;
       try { baseUrl = SH.normalizeBaseUrl(fd.get('baseUrl')); } catch (e) { inlineFormError(form, e.message); return; }
-      const model = SH.cleanText(fd.get('model'), 120);
+      const model = SH.cleanText(fd.get('model'), 160);
       if (!model) { inlineFormError(form, '请填写对话模型名称。'); return; }
-      const visionModel = SH.cleanText(fd.get('visionModel'), 120) || model;
+      const visionSeparate = fd.get('visionSeparate') != null;
+      const visionModel = SH.cleanText(fd.get('visionModel'), 160) || model;
       const apiKey = String(fd.get('apiKey') || '').trim();
-      if (!apiKey && !api.configured) { inlineFormError(form, '请填写 API Key。'); return; }
-      const res = await Nutri.saveApiConfig(JSON.stringify({ baseUrl, model, visionModel, apiKey }));
+      if (!apiKey && !api.configured) { inlineFormError(form, '请填写对话 API Key。'); return; }
+      let visionBaseUrl = '';
+      const visionApiKey = String(fd.get('visionApiKey') || '').trim();
+      if (visionSeparate) {
+        try { visionBaseUrl = SH.normalizeBaseUrl(fd.get('visionBaseUrl')); }
+        catch (e) { inlineFormError(form, '识图 API 地址无效：' + e.message); return; }
+        if (!SH.cleanText(fd.get('visionModel'), 160)) { inlineFormError(form, '独立识图模式请填写识图模型名称。'); return; }
+        if (!visionApiKey && !api.visionMasked) { inlineFormError(form, '独立识图模式请填写识图 API Key。'); return; }
+      }
+      const res = await Nutri.saveApiConfig(JSON.stringify({ baseUrl, model, visionModel, apiKey, visionSeparate, visionBaseUrl, visionApiKey }));
       if (!res || !res.ok) { inlineFormError(form, (res && res.error) || '保存失败，请重试。'); return; }
       api = res.meta || Nutri.getApiMeta(); ui.settings = null;
-      closeSheet(); render(); toast('AI 设置已保存');
+      closeSheet(); render(); toast('AI 服务设置已保存');
       return;
     }
   }
@@ -2458,21 +3011,27 @@
     else { const wrap = document.createElement('span'); wrap.className = 'status-icon'; wrap.innerHTML = ic(kind === 'success' ? 'check' : 'alert', 16); el.appendChild(wrap); }
     const text = document.createElement('span'); text.textContent = message; el.appendChild(text);
   }
-  async function handleTestConnection() {
+  async function handleTestConnection(slot) {
     const form = $('#overlays form[data-form="settings"]'); if (!form) return;
     clearFormErrors(form);
+    const isVision = slot === 'vision';
     let baseUrl;
-    try { baseUrl = SH.normalizeBaseUrl(form.querySelector('#setBaseUrl').value); }
+    try { baseUrl = SH.normalizeBaseUrl(form.querySelector(isVision ? '#setVisionBaseUrl' : '#setBaseUrl').value); }
     catch (e) { setConnectionStatus('error', e.message); return; }
-    const key = String(form.querySelector('#setApiKey').value || '').trim();
-    if (!key && !api.configured) { setConnectionStatus('error', '请先填写 API Key，再测试连接。'); return; }
-    const btn = form.querySelector('[data-action="test-connection"]'); if (btn) btn.disabled = true;
-    setConnectionStatus('loading', '正在测试连接…');
+    const key = String(form.querySelector(isVision ? '#setVisionApiKey' : '#setApiKey').value || '').trim();
+    const hasSaved = isVision ? !!api.visionMasked : !!api.configured;
+    if (!key && !hasSaved) { setConnectionStatus('error', '请先填写 API Key，再测试连接。'); return; }
+    setConnectionStatus('loading', isVision ? '正在测试识图服务连接…' : '正在测试对话服务连接…');
     let res;
-    try { res = await Nutri.testConnection(JSON.stringify({ baseUrl, apiKey: key, model: SH.cleanText(form.querySelector('#setModel').value, 120) })); }
-    catch (e) { res = { ok: false, code: 'NETWORK', error: String(e && e.message || e) }; }
+    try {
+      res = await Nutri.testConnection(JSON.stringify({
+        slot: isVision ? 'vision' : 'chat',
+        baseUrl,
+        apiKey: key,
+        model: SH.cleanText(form.querySelector(isVision ? '#setVisionModel' : '#setModel').value, 160)
+      }));
+    } catch (e) { res = { ok: false, code: 'NETWORK', error: String((e && e.message) || e) }; }
     if (!ui.sheet || ui.sheet.key !== 'settings') return;
-    const b = $('#overlays [data-action="test-connection"]'); if (b) b.disabled = false;
     if (!res || !res.ok) {
       let msg = SH.formatAiFailure(res || {});
       if (res && res.code === 'NETWORK' && res.error) msg = res.error;
@@ -2481,15 +3040,16 @@
       return;
     }
     if (typeof res.modelCount === 'number') {
-      setConnectionStatus('success', res.modelCount > 0 ? '连接成功，共找到 ' + res.modelCount + ' 个模型。请确认模型名称在列表中，再保存并按需识餐。' : '服务可访问，但模型列表为空。请核对服务商、地址与模型名称，或直接保存后试聊。');
-    } else setConnectionStatus('success', '连接成功，服务可访问。保存后就可以开始识餐和对话了。');
+      setConnectionStatus('success', (isVision ? '识图服务' : '对话服务') + '连接成功，共找到 ' + res.modelCount + ' 个模型。');
+    } else setConnectionStatus('success', (isVision ? '识图服务' : '对话服务') + '连接成功，服务可访问。');
   }
 
-  async function handleClearKey() {
-    if (!api.configured) { toast('当前没有保存的 API Key。', 'info'); return; }
-    const ok = await confirmDialog({ title: '移除 API Key？', body: '移除后，识餐与教练对话将无法使用，需要重新填写密钥。你的饮食、训练、体重与对话记录不受影响。', primaryLabel: '移除密钥', danger: true });
+  async function handleClearKey(slot) {
+    const isVision = slot === 'vision';
+    if (isVision ? !api.visionMasked : !api.configured) { toast('当前没有保存该密钥。', 'info'); return; }
+    const ok = await confirmDialog({ title: isVision ? '移除识图 API Key？' : '移除对话 API Key？', body: '移除后需重新填写密钥；你的健康记录不受影响。', primaryLabel: '移除密钥', danger: true });
     if (!ok) return;
-    const res = await Nutri.clearApiKey();
+    const res = await Nutri.clearApiKey(isVision ? 'vision' : 'chat');
     if (!res || !res.ok) { toast((res && res.error) || '移除失败，请重试。', 'error'); return; }
     api = res.meta || Nutri.getApiMeta(); closeSheet(); render(); toast('API Key 已移除');
   }
@@ -2522,15 +3082,103 @@
     });
   }
 
-  // ---------- Backup ----------
+  async function handlePickedLabelFile(file, inputEl) {
+    if (inputEl) inputEl.value = '';
+    if (!file) return;
+    if (!api.configured && !api.visionConfigured) { toast('请先配置支持识图的 AI 服务', 'info'); openSettingsSheet(); return; }
+    try {
+      const dataUrl = await compressImage(file);
+      ui.labelScan = { busy: true, preview: dataUrl, error: '', parsed: null, eatenGrams: 100, mealType: autoMealType() };
+      openSheet('label-scan', labelSheetHTML());
+      const model = api.visionModel || api.model;
+      const baseUrl = api.visionSeparate ? api.visionBaseUrl : api.baseUrl;
+      const disableThinking = shouldDisableThinkingFor(model, baseUrl);
+      const body = SH.buildNutritionLabelRequest(model, dataUrl, { jsonMode: true, disableThinking });
+      let res = await Nutri.aiRequest('vision', JSON.stringify(body));
+      if ((!res || !res.ok) && isOptionalParamRejection(res)) {
+        res = await Nutri.aiRequest('vision', JSON.stringify(SH.buildNutritionLabelRequest(model, dataUrl, { jsonMode: false, disableThinking: false })));
+      }
+      if (!res || !res.ok) throw failureError(res);
+      const info = SH.inspectAssistantPayload(res.body);
+      const parsed = SH.parseNutritionLabelContent(info.content || info.reasoning);
+      ui.labelScan.busy = false;
+      if (!parsed.isLabel) ui.labelScan.error = parsed.reason;
+      else { ui.labelScan.parsed = parsed; ui.labelScan.eatenGrams = parsed.packageGrams || parsed.basisGrams || 100; }
+    } catch (e) {
+      ui.labelScan.busy = false;
+      ui.labelScan.error = (e && e.message) || '识别营养成分表失败，请重试。';
+    }
+    if (ui.sheet && ui.sheet.key === 'label-scan') openSheet('label-scan', labelSheetHTML());
+  }
+
+  async function handlePickedWorkoutImage(file, inputEl) {
+    if (inputEl) inputEl.value = '';
+    if (!file) return;
+    try {
+      const dataUrl = await compressImage(file);
+      ui.workoutAi.preview = dataUrl;
+      ui.workoutAi.error = '';
+      ui.workoutSheetTab = 'image';
+      openSheet('workout', workoutSheetHTML());
+    } catch (e) { toast('读取图片失败，请换一张重试', 'error'); }
+  }
+
+  async function checkIncomingShare() {
+    // 1. 原生 Share Intent / Share Extension
+    try {
+      const res = await Nutri.consumeSharedPayload();
+      if (res && res.hasPayload && res.imageDataUrl) {
+        openSharedImageSheet(res.imageDataUrl);
+        return;
+      }
+      if (res && res.hasPayload && res.action === 'quick-scan') {
+        switchTab('scan');
+        return;
+      }
+    } catch (e) { /* noop */ }
+    // 2. PWA Web Share Target (?shared=1)
+    try {
+      if (typeof location !== 'undefined' && location.search.includes('shared=1') && typeof caches !== 'undefined') {
+        const cache = await caches.open('shike-share-v1');
+        const resp = await cache.match('./_shared_image');
+        if (resp) {
+          const blob = await resp.blob();
+          await cache.delete('./_shared_image');
+          if (history && history.replaceState) history.replaceState(null, '', location.pathname);
+          const dataUrl = await compressImage(blob);
+          openSharedImageSheet(dataUrl);
+        }
+      }
+    } catch (e) { /* noop */ }
+  }
+
+  // ---------- Backup & Multi-format Export ----------
   async function exportData() {
     try {
       const json = JSON.stringify(SH.makeExportObject(), null, 2);
       const res = await Nutri.saveBackup(json);
-      if (res && res.ok) toast('备份已导出：' + (res.path || 'JSON 文件'));
-      else if (res && res.cancelled) { /* user cancelled the system save dialog */ }
+      if (res && res.ok) toast('JSON 备份已导出：' + (res.path || '文件'));
+      else if (res && res.cancelled) { /* cancelled */ }
       else toast('导出失败：' + ((res && res.error) || '请稍后再试。'), 'error');
     } catch (e) { toast('导出失败：' + (e.message || '请稍后再试。'), 'error'); }
+  }
+  async function exportCsvData() {
+    try {
+      const csv = buildCsvExport(state);
+      const name = 'shike-data-' + SH.todayKey().replace(/-/g, '') + '.csv';
+      const res = await Nutri.saveExportFile(csv, 'text/csv;charset=utf-8', name);
+      if (res && res.ok) toast('CSV 明细表已导出');
+      else if (res && !res.cancelled) toast('导出失败：' + (res.error || '请重试'), 'error');
+    } catch (e) { toast('导出失败：' + e.message, 'error'); }
+  }
+  async function exportMarkdownData() {
+    try {
+      const md = buildMarkdownReport(state, ui.dietPeriodDays || 7);
+      const name = 'shike-report-' + SH.todayKey().replace(/-/g, '') + '.md';
+      const res = await Nutri.saveExportFile(md, 'text/markdown;charset=utf-8', name);
+      if (res && res.ok) toast('Markdown 周期报告已导出');
+      else if (res && !res.cancelled) toast('导出失败：' + (res.error || '请重试'), 'error');
+    } catch (e) { toast('导出失败：' + e.message, 'error'); }
   }
   async function handleImportFile(file, inputEl) {
     if (inputEl) inputEl.value = '';
@@ -2672,12 +3320,238 @@
       case 'save-scan-target': await saveScanToTarget(ds.target); return;
       case 'use-preset': applyPreset(ds.preset); return;
       case 'toggle-key': {
-        const key = $('#setApiKey'), btn = el; if (!key) return;
+        const targetId = ds.target || 'setApiKey';
+        const key = $('#' + targetId), btn = el; if (!key) return;
         key.type = key.type === 'password' ? 'text' : 'password'; if (btn) btn.textContent = key.type === 'password' ? '显示' : '隐藏';
         return;
       }
-      case 'test-connection': await handleTestConnection(); return;
-      case 'clear-key': await handleClearKey(); return;
+      case 'test-connection': await handleTestConnection(ds.slot || 'chat'); return;
+      case 'clear-key': await handleClearKey(ds.slot || 'chat'); return;
+      case 'open-cloud-manage': openCloudManageSheet(); return;
+      case 'delete-cloud-account': await handleDeleteCloudAccount(); return;
+      case 'open-ai-prefs': openAiPrefsSheet(); return;
+      case 'open-reminders': openRemindersSheet(); return;
+      case 'sync-system-health': {
+        toast('正在读取系统健康步数与运动消耗…', 'info');
+        const r = await syncSystemHealthToWorkouts(state, 7);
+        if (!r || !r.ok) { toast((r && r.error) || '系统健康同步未完成', 'error'); return; }
+        saveState(); render();
+        toast(`${r.provider}同步完成：新增 ${r.added} 条、更新 ${r.updated} 条${r.totalStepsToday ? '（今日 ' + SH.fmtInt(r.totalStepsToday) + ' 步）' : ''}`);
+        return;
+      }
+      case 'add-water': {
+        const delta = Number(ds.ml) || 0;
+        if (!(await guardDemo())) return;
+        const total = addWaterToday(state, delta);
+        saveState(); render();
+        toast(delta > 0 ? `已喝水 +${delta} ml（今日 ${total} ml）` : `已调整饮水（今日 ${total} ml）`);
+        return;
+      }
+      case 'open-fasting': openFastingSheet(); return;
+      case 'select-fasting-plan': {
+        if (!SH.FASTING_PLANS[ds.plan]) return;
+        if (!state.fasting) state.fasting = SH.newFasting();
+        state.fasting.plan = ds.plan;
+        state.fasting.fastHours = SH.FASTING_PLANS[ds.plan].fastHours;
+        state.fasting.updatedAt = Date.now();
+        saveState(); openFastingSheet(); render(); return;
+      }
+      case 'start-fasting': {
+        if (!(await guardDemo())) return;
+        startFasting(state, state.fasting && state.fasting.plan);
+        saveState(); openFastingSheet(); render(); toast('已开始轻断食计时'); return;
+      }
+      case 'stop-fasting': {
+        stopFasting(state);
+        saveState(); openFastingSheet(); render(); toast('已结束本次轻断食'); return;
+      }
+      case 'set-diary-view':
+        if (ds.view === 'day' || ds.view === 'stats') { ui.diaryView = ds.view; render(); }
+        return;
+      case 'set-diet-period':
+        ui.dietPeriodDays = Number(ds.days) === 30 ? 30 : 7; render(); return;
+      case 'ai-diet-review': {
+        const days = Number(ds.days) === 30 ? 30 : 7;
+        if (!api.configured) { toast('请先配置 AI 服务', 'info'); openSettingsSheet(); return; }
+        const prompt = SH.buildDietReviewPrompt(days);
+        const now = Date.now(), id = SH.uid('chat');
+        state.chatSessions.push({ id, title: `近${days}天饮食复盘`, entryId: 'diet', createdAt: now, updatedAt: now });
+        ui.chatThreadId = id; ui.chatView = 'thread'; ui.tab = 'chat';
+        await sendChatMessage(prompt);
+        return;
+      }
+      case 'open-templates': openTemplatesSheet(); return;
+      case 'save-meal-template': {
+        const meal = state.meals.find((m) => m.id === ds.id); if (!meal) return;
+        if (!(await guardDemo())) return;
+        const tpl = SH.normalizeMealTemplate({
+          id: SH.uid('tpl'), title: meal.title, type: meal.type,
+          items: JSON.parse(JSON.stringify(meal.items)), useCount: 1, createdAt: Date.now(), updatedAt: Date.now()
+        });
+        if (tpl) { state.mealTemplates.unshift(tpl); saveState(); toast('已存为常吃模板「' + tpl.title + '」'); }
+        return;
+      }
+      case 'use-meal-template': {
+        const tpl = (state.mealTemplates || []).find((x) => x.id === ds.id); if (!tpl) return;
+        if (!(await guardDemo())) return;
+        const today = SH.todayKey();
+        const items = tpl.items.map((it) => Object.assign({}, it, { id: SH.uid('food') }));
+        const meal = SH.normalizeMeal({
+          id: SH.uid('meal'), date: today, time: SH.nowTime(), type: tpl.type || autoMealType(),
+          title: tpl.title, source: 'template', items, createdAt: Date.now(), updatedAt: Date.now()
+        });
+        if (meal) {
+          state.meals.push(meal);
+          tpl.useCount = (Number(tpl.useCount) || 0) + 1;
+          tpl.updatedAt = Date.now();
+          saveState(); closeSheet();
+          ui.selectedDate = today; ui.weekAnchor = today; ui.diaryView = 'day';
+          render(); toast('已 0 Token 记入「' + meal.title + '」');
+        }
+        return;
+      }
+      case 'delete-meal-template': {
+        state.mealTemplates = (state.mealTemplates || []).filter((x) => x.id !== ds.id);
+        saveState(); openTemplatesSheet(); toast('模板已删除'); return;
+      }
+      case 'repeat-meal': {
+        const orig = state.meals.find((m) => m.id === ds.id); if (!orig) return;
+        if (!(await guardDemo())) return;
+        const today = SH.todayKey();
+        const items = orig.items.map((it) => Object.assign({}, it, { id: SH.uid('food') }));
+        const meal = SH.normalizeMeal({
+          id: SH.uid('meal'), date: today, time: SH.nowTime(), type: orig.type || autoMealType(),
+          title: orig.title, source: 'template', items, createdAt: Date.now(), updatedAt: Date.now()
+        });
+        if (meal) {
+          state.meals.push(meal); saveState(); closeSheet();
+          ui.selectedDate = today; ui.weekAnchor = today;
+          render(); toast('已再记一顿「' + meal.title + '」到今天');
+        }
+        return;
+      }
+      case 'open-barcode': openBarcodeSheet(); return;
+      case 'start-barcode-cam': {
+        ui.barcode.scanning = true; ui.barcode.error = '';
+        openSheet('barcode', barcodeSheetHTML());
+        const video = $('#barcodeVideo');
+        if (video) {
+          activeBarcodeScanner = await startBarcodeScanner(video, async (code) => {
+            ui.barcode.scanning = false; ui.barcode.query = code; ui.barcode.loading = true;
+            openSheet('barcode', barcodeSheetHTML());
+            try {
+              const prod = await lookupBarcode(code);
+              ui.barcode.product = prod; ui.barcode.eatenGrams = prod.defaultGrams || 100;
+            } catch (e) { ui.barcode.error = (e && e.message) || '未找到该条码'; }
+            finally { ui.barcode.loading = false; if (ui.sheet && ui.sheet.key === 'barcode') openSheet('barcode', barcodeSheetHTML()); }
+          }, (errMsg) => {
+            ui.barcode.scanning = false; ui.barcode.error = errMsg;
+            if (ui.sheet && ui.sheet.key === 'barcode') openSheet('barcode', barcodeSheetHTML());
+          });
+        }
+        return;
+      }
+      case 'stop-barcode-cam': stopBarcodeIfRunning(); openSheet('barcode', barcodeSheetHTML()); return;
+      case 'pick-local-food': {
+        const hit = LOCAL_PACKAGED_FOODS.find((f) => f.barcode === ds.code);
+        if (hit) { ui.barcode.product = Object.assign({ source: 'local' }, hit); ui.barcode.eatenGrams = hit.defaultGrams || 100; ui.barcode.error = ''; openSheet('barcode', barcodeSheetHTML()); }
+        return;
+      }
+      case 'clear-barcode-result': ui.barcode.product = null; ui.barcode.error = ''; openSheet('barcode', barcodeSheetHTML()); return;
+      case 'pick-label': { closeSheet(); const inp = $('#labelInput'); if (inp) { inp.value = ''; inp.click(); } return; }
+      case 'open-workout-ai': openWorkoutSheet('text'); return;
+      case 'set-workout-sheet-tab':
+        if (['manual', 'text', 'image'].includes(ds.mode)) { ui.workoutSheetTab = ds.mode; openSheet('workout', workoutSheetHTML()); }
+        return;
+      case 'fill-workout-example': {
+        const ta = $('#workoutAiText');
+        if (ta) { ta.value = '早上在公园慢跑 32 分钟跑了 5.2 公里，晚上做了 20 分钟核心力量训练和 10 分钟拉伸'; ui.workoutAi.text = ta.value; }
+        return;
+      }
+      case 'pick-workout-image': { const inp = $('#workoutImageInput'); if (inp) { inp.value = ''; inp.click(); } return; }
+      case 'clear-workout-image': ui.workoutAi.preview = null; ui.workoutAi.items = []; openSheet('workout', workoutSheetHTML()); return;
+      case 'run-workout-ai-image': {
+        if (!ui.workoutAi.preview) return;
+        if (!api.configured && !api.visionConfigured) { toast('请先配置识图 AI 服务', 'info'); openSettingsSheet(); return; }
+        const noteEl = $('#workoutAiNote');
+        ui.workoutAi.note = noteEl ? noteEl.value : ui.workoutAi.note;
+        ui.workoutAi.busy = true; ui.workoutAi.error = ''; ui.workoutAi.status = '正在识别运动截图中的数据…';
+        openSheet('workout', workoutSheetHTML());
+        try {
+          const res = await parseWorkoutWithAI({
+            mode: 'image', imageDataUrl: ui.workoutAi.preview, note: ui.workoutAi.note, apiMeta: api, aiPrefs: state.aiPrefs,
+            onStatus: (s) => { ui.workoutAi.status = s; if (ui.sheet && ui.sheet.key === 'workout') openSheet('workout', workoutSheetHTML()); }
+          });
+          ui.workoutAi.busy = false; ui.workoutAi.status = '';
+          if (!res.isWorkout) { ui.workoutAi.error = res.reason; ui.workoutAi.items = []; }
+          else { ui.workoutAi.items = res.items; ui.workoutAi.summary = res.summary || ''; }
+        } catch (e) {
+          ui.workoutAi.busy = false; ui.workoutAi.status = ''; ui.workoutAi.error = (e && e.message) || '识别截图失败，请重试。';
+        }
+        if (ui.sheet && ui.sheet.key === 'workout') openSheet('workout', workoutSheetHTML());
+        return;
+      }
+      case 'reset-workout-ai':
+        ui.workoutAi.items = []; ui.workoutAi.summary = ''; ui.workoutAi.error = ''; openSheet('workout', workoutSheetHTML()); return;
+      case 'save-workout-ai': {
+        const chosen = (ui.workoutAi.items || []).filter((x) => x.selected !== false);
+        if (!chosen.length) { toast('请至少勾选一条运动记录', 'error'); return; }
+        if (!(await guardDemo())) return;
+        const now = Date.now();
+        let count = 0;
+        chosen.forEach((it) => {
+          const w = SH.normalizeWorkout({
+            id: SH.uid('workout'), date: it.date || SH.todayKey(), time: it.time || SH.nowTime(),
+            type: it.type, minutes: it.minutes, calories: it.calories, source: 'ai', note: it.note, createdAt: now, updatedAt: now
+          });
+          if (w) { state.workouts.push(w); count++; }
+        });
+        saveState(); closeSheet(); render(); toast(`已批量保存 ${count} 条运动记录`);
+        return;
+      }
+      case 'stop-chat-stream': {
+        if (activeStreamId) { Nutri.abortStream(activeStreamId); activeStreamId = null; toast('已停止生成', 'info'); }
+        return;
+      }
+      case 'apply-coach-action': {
+        const msg = state.chat.find((m) => m.id === ds.id);
+        if (!msg) return;
+        const cards = extractActionCards(msg.content);
+        const card = cards.find((c) => c.index === Number(ds.index));
+        if (!card) return;
+        if (!Array.isArray(msg.appliedActions)) msg.appliedActions = [];
+        if (msg.appliedActions.includes(card.key)) { toast('这张卡片已经写入过了', 'info'); return; }
+        const wasDemo = state.isDemo;
+        const keepThread = wasDemo ? getChatThread(msg.sessionId) : null;
+        const keepMsgs = wasDemo ? state.chat.filter((m) => m.sessionId === msg.sessionId) : [];
+        if (!(await guardDemo())) return;
+        if (wasDemo && keepThread) {
+          state.chatSessions.push(keepThread);
+          keepMsgs.forEach((km) => state.chat.push(km));
+          ui.chatThreadId = keepThread.id;
+          ui.chatView = 'thread';
+        }
+        const liveMsg = state.chat.find((m) => m.id === ds.id) || msg;
+        const res = executeCoachAction(state, card.payload);
+        if (!res.ok) { toast(res.error || '写入失败', 'error'); return; }
+        if (!Array.isArray(liveMsg.appliedActions)) liveMsg.appliedActions = [];
+        liveMsg.appliedActions.push(card.key);
+        liveMsg.updatedAt = Date.now();
+        saveState(); render(); toast(res.message);
+        return;
+      }
+      case 'use-shared-for-meal': {
+        const url = ui.sharedImagePreview; ui.sharedImagePreview = null; closeSheet();
+        if (url) { ui.tab = 'scan'; ui.scan.mode = 'ready'; ui.scan.preview = url; ui.scan.origin = 'photo'; ui.scan.mealType = autoMealType(); render(); }
+        return;
+      }
+      case 'use-shared-for-workout': {
+        const url = ui.sharedImagePreview; ui.sharedImagePreview = null; closeSheet();
+        if (url) { openWorkoutSheet('image'); ui.workoutAi.preview = url; openSheet('workout', workoutSheetHTML()); }
+        return;
+      }
+      case 'export-csv': await exportCsvData(); return;
+      case 'export-md': await exportMarkdownData(); return;
       case 'open-chat-hub': openChatHub(); return;
       case 'open-chat-thread': openChatThread(ds.id); return;
       case 'start-chat-entry': startChatFromEntry(ds.id); return;
@@ -2739,6 +3613,17 @@
         if (it) { it.selected = !!t.checked; if (ui.tab === 'scan') render(); }
         return;
       }
+      if (t.classList && t.classList.contains('workout-ai-check')) {
+        const idx = Number(t.dataset.index), it = ui.workoutAi.items && ui.workoutAi.items[idx];
+        if (it) it.selected = !!t.checked;
+        return;
+      }
+      if (t.id === 'setVisionSeparate') {
+        if (ui.settings) ui.settings.visionSeparate = !!t.checked;
+        const box = $('#visionSeparateFields');
+        if (box) box.hidden = !t.checked;
+        return;
+      }
       if (t.closest && t.closest('form[data-form="workout"]')) updateWorkoutEstimateUI();
     });
     document.addEventListener('input', (e) => {
@@ -2746,7 +3631,23 @@
       if (t.id === 'scanNote') ui.scan.note = t.value;
       else if (t.id === 'pasteAiText') ui.pasteDraft = t.value;
       else if (t.id === 'authEmail') ui.authDraftEmail = t.value.trim();
-      else if (t.id === 'chatInput') { ui.chatDraft = t.value; autoGrow(t); updateComposerState(); }
+      else if (t.id === 'workoutAiText') ui.workoutAi.text = t.value;
+      else if (t.id === 'workoutAiNote') ui.workoutAi.note = t.value;
+      else if (t.classList && t.classList.contains('wai-min')) {
+        const it = ui.workoutAi.items[Number(t.dataset.index)]; if (it) it.minutes = SH.clamp(Math.round(Number(t.value) || 1), 1, 1440);
+      } else if (t.classList && t.classList.contains('wai-cal')) {
+        const it = ui.workoutAi.items[Number(t.dataset.index)]; if (it) it.calories = SH.clamp(Math.round(Number(t.value) || 0), 0, 10000);
+      } else if (t.classList && t.classList.contains('wai-note')) {
+        const it = ui.workoutAi.items[Number(t.dataset.index)]; if (it) it.note = SH.cleanText(t.value, 80);
+      } else if (t.id === 'barcodeGrams' && ui.barcode.product) {
+        ui.barcode.eatenGrams = Number(t.value) || 1;
+        const prev = $('#barcodeCalcPreview');
+        if (prev) { const it = scaleNutritionItem(ui.barcode.product, ui.barcode.eatenGrams); prev.innerHTML = '折合：<strong>' + it.calories + ' kcal</strong> · 蛋白 ' + it.protein + 'g · 碳水 ' + it.carbs + 'g · 脂肪 ' + it.fat + 'g'; }
+      } else if (t.id === 'labelGrams' && ui.labelScan.parsed) {
+        ui.labelScan.eatenGrams = Number(t.value) || 1;
+        const prev = $('#labelCalcPreview');
+        if (prev) { const it = scaleNutritionItem(ui.labelScan.parsed, ui.labelScan.eatenGrams); prev.innerHTML = '实际摄入：<strong>' + it.calories + ' kcal</strong> · 蛋白 ' + it.protein + 'g · 碳水 ' + it.carbs + 'g · 脂肪 ' + it.fat + 'g'; }
+      } else if (t.id === 'chatInput') { ui.chatDraft = t.value; autoGrow(t); updateComposerState(); }
       else if (t.closest && t.closest('form[data-form="workout"]')) updateWorkoutEstimateUI();
       else if (t.closest && t.closest('form[data-form="goals"]')) updateGoalsHintUI();
     });
@@ -2768,12 +3669,26 @@
     $('#cameraInput').addEventListener('change', (e) => { handlePickedFile(e.target.files && e.target.files[0], e.target); });
     $('#galleryInput').addEventListener('change', (e) => { handlePickedFile(e.target.files && e.target.files[0], e.target); });
     $('#importInput').addEventListener('change', (e) => { handleImportFile(e.target.files && e.target.files[0], e.target); });
+    const labelInput = $('#labelInput');
+    if (labelInput) labelInput.addEventListener('change', (e) => { handlePickedLabelFile(e.target.files && e.target.files[0], e.target); });
+    const workoutImgInput = $('#workoutImageInput');
+    if (workoutImgInput) workoutImgInput.addEventListener('change', (e) => { handlePickedWorkoutImage(e.target.files && e.target.files[0], e.target); });
     window.addEventListener('online', () => { if (cloud.auth) scheduleCloudSync(900); });
-    document.addEventListener('visibilitychange', () => { if (!document.hidden && cloud.auth) scheduleCloudSync(700); });
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) {
+        if (cloud.auth) scheduleCloudSync(700);
+        checkIncomingShare();
+      }
+    });
+    window.addEventListener('shike-shared-incoming', () => { checkIncomingShare(); });
     window.addEventListener('shike-pwa-installchange', () => { if (ui.tab === 'profile' && !ui.sheet) render(); });
     window.addEventListener('shike-pwa-updated', () => { toast('网页版已更新，重新打开页面后生效'); });
     setInterval(() => {
       if (!document.hidden && cloud.auth && cloudConfigured() && !cloudSyncInFlight && !cloudSyncTimer) syncCloudNow({ silent: true });
+      if (!document.hidden && state.fasting && state.fasting.active && (ui.tab === 'today' || (ui.sheet && ui.sheet.key === 'fasting'))) {
+        if (ui.sheet && ui.sheet.key === 'fasting') openFastingSheet();
+        else if (!ui.sheet) render();
+      }
     }, 60000);
     window.__handleBack = function () {
       if (ui.dialog) { resolveDialog(false); return true; }
@@ -2792,9 +3707,12 @@
     api = Nutri.getApiMeta();
     cloud.auth = loadAuthSession();
     const meta = loadCloudMeta();
+    cloud.meta = meta;
     cloud.lastUserId = meta.lastUserId || ''; cloud.lastSyncAt = meta.lastSyncAt || 0; cloud.revision = meta.revision || 0;
     bindEvents();
+    pushWidgetSnapshot();
     render();
+    await checkIncomingShare();
     if (cloud.auth && cloudConfigured()) scheduleCloudSync(700);
   }
 
@@ -2803,4 +3721,4 @@
     const view = $('#view');
     if (view) view.innerHTML = '<div class="boot-error"><h1>食刻遇到了一点问题</h1><p>请关闭 App 后重新打开。你的本地记录不会因此丢失。</p></div>';
   });
-})();
+}

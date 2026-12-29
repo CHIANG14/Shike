@@ -1,0 +1,121 @@
+{
+  "version": "2.0.0",
+  "description": "食刻 Shike AI 识餐、营养成分表 OCR、运动描述解析与边界样本回归评测集",
+  "cases": [
+    {
+      "id": "meal_cn_home_set",
+      "category": "中式家常套餐",
+      "mode": "vision",
+      "image": "web/assets/sample/scan.webp",
+      "note": "中式家常拼盘，带紫米饭和炒菜",
+      "expect": {
+        "isFood": true,
+        "minItems": 4,
+        "caloriesRange": [520, 960],
+        "proteinMin": 20
+      },
+      "mockResponse": "```json\n{\"isFood\":true,\"mealName\":\"紫米饭家常套餐\",\"confidence\":\"medium\",\"items\":[{\"name\":\"紫米饭\",\"portionNote\":\"约一小碗\",\"gramsMin\":150,\"gramsMax\":170,\"grams\":160,\"caloriesMin\":200,\"caloriesMax\":220,\"calories\":210,\"proteinMin\":4,\"proteinMax\":5,\"protein\":4.5,\"fatMin\":1,\"fatMax\":1,\"fat\":1,\"carbsMin\":40,\"carbsMax\":45,\"carbs\":42.5},{\"name\":\"煎蛋\",\"portionNote\":\"1个\",\"gramsMin\":50,\"gramsMax\":55,\"grams\":52,\"caloriesMin\":80,\"caloriesMax\":95,\"calories\":88,\"proteinMin\":6,\"proteinMax\":7,\"protein\":6.5,\"fatMin\":6,\"fatMax\":7,\"fat\":6.5,\"carbsMin\":0,\"carbsMax\":1,\"carbs\":0.5},{\"name\":\"炒鱿鱼\",\"portionNote\":\"小份\",\"gramsMin\":80,\"gramsMax\":100,\"grams\":90,\"caloriesMin\":100,\"caloriesMax\":125,\"calories\":112,\"proteinMin\":14,\"proteinMax\":16,\"protein\":15,\"fatMin\":4,\"fatMax\":5,\"fat\":4.5,\"carbsMin\":1,\"carbsMax\":2,\"carbs\":1.5},{\"name\":\"蔬菜煎饼与配菜\",\"portionNote\":\"多款配菜合计\",\"gramsMin\":220,\"gramsMax\":260,\"grams\":240,\"caloriesMin\":280,\"caloriesMax\":350,\"calories\":315,\"proteinMin\":10,\"proteinMax\":13,\"protein\":11.5,\"fatMin\":16,\"fatMax\":20,\"fat\":18,\"carbsMin\":20,\"carbsMax\":26,\"carbs\":23},],\"tip\":\"蛋白质充足，脂肪主要来自烹调用油。\"}\n```"
+    },
+    {
+      "id": "meal_light_bowl",
+      "category": "轻食鸡胸谷物碗",
+      "mode": "vision",
+      "image": "web/assets/sample/lunch.webp",
+      "note": "鸡胸肉、谷物、牛油果和油醋汁",
+      "expect": {
+        "isFood": true,
+        "minItems": 3,
+        "caloriesRange": [400, 760],
+        "proteinMin": 30
+      },
+      "mockResponse": "{\"isFood\":true,\"mealName\":\"香煎鸡胸谷物碗\",\"confidence\":\"high\",\"items\":[{\"name\":\"香煎鸡胸肉\",\"portionNote\":\"切片\",\"gramsMin\":140,\"gramsMax\":160,\"grams\":150,\"caloriesMin\":230,\"caloriesMax\":265,\"calories\":248,\"proteinMin\":43,\"proteinMax\":49,\"protein\":46,\"fatMin\":5,\"fatMax\":6,\"fat\":5.5,\"carbsMin\":0,\"carbsMax\":1,\"carbs\":0.5},{\"name\":\"杂粮谷物\",\"portionNote\":\"熟重\",\"gramsMin\":110,\"gramsMax\":130,\"grams\":120,\"caloriesMin\":140,\"caloriesMax\":165,\"calories\":152,\"proteinMin\":4,\"proteinMax\":5,\"protein\":4.5,\"fatMin\":1.5,\"fatMax\":2,\"fat\":1.8,\"carbsMin\":26,\"carbsMax\":31,\"carbs\":28.5},{\"name\":\"牛油果与混合蔬菜\",\"portionNote\":\"带油醋汁\",\"gramsMin\":150,\"gramsMax\":190,\"grams\":170,\"caloriesMin\":140,\"caloriesMax\":190,\"calories\":165,\"proteinMin\":3,\"proteinMax\":4.5,\"protein\":3.8,\"fatMin\":10,\"carbsMin\":11,\"carbsMax\":15,\"carbs\":13,\"fatMax\":14,\"fat\":12}],\"tip\":\"高蛋白均衡轻食，牛油果与油醋汁贡献主要健康脂肪。\"}"
+    },
+    {
+      "id": "meal_breakfast_toast",
+      "category": "高蛋白西式早餐",
+      "mode": "vision",
+      "image": "web/assets/sample/breakfast.webp",
+      "note": "全麦吐司、牛油果、煎蛋",
+      "expect": {
+        "isFood": true,
+        "minItems": 2,
+        "caloriesRange": [320, 620],
+        "proteinMin": 14
+      },
+      "mockResponse": "{\"isFood\":true,\"mealName\":\"牛油果煎蛋吐司\",\"confidence\":\"high\",\"items\":[{\"name\":\"全麦吐司\",\"portionNote\":\"2片\",\"gramsMin\":65,\"gramsMax\":75,\"grams\":70,\"caloriesMin\":165,\"caloriesMax\":190,\"calories\":176,\"proteinMin\":6,\"proteinMax\":7.5,\"protein\":6.8,\"fatMin\":2,\"fatMax\":2.5,\"fat\":2.2,\"carbsMin\":29,\"carbsMax\":33,\"carbs\":31},{\"name\":\"煎蛋\",\"portionNote\":\"2个\",\"gramsMin\":100,\"gramsMax\":120,\"grams\":110,\"caloriesMin\":145,\"caloriesMax\":170,\"calories\":156,\"proteinMin\":12,\"proteinMax\":13.5,\"protein\":12.6,\"fatMin\":10,\"fatMax\":11.5,\"fat\":10.6,\"carbsMin\":0.5,\"carbsMax\":1,\"carbs\":0.8},{\"name\":\"牛油果\",\"portionNote\":\"半个\",\"gramsMin\":65,\"gramsMax\":85,\"grams\":75,\"caloriesMin\":105,\"caloriesMax\":135,\"calories\":120,\"proteinMin\":1.2,\"proteinMax\":1.8,\"protein\":1.5,\"fatMin\":9.5,\"fatMax\":12.5,\"fat\":11,\"carbsMin\":5.5,\"carbsMax\":7.5,\"carbs\":6.4}],\"tip\":\"优质蛋白与不饱和脂肪搭配良好。\"}"
+    },
+    {
+      "id": "meal_pasta_dinner",
+      "category": "番茄虾仁意面晚餐",
+      "mode": "vision",
+      "image": "web/assets/sample/dinner.webp",
+      "note": "虾仁意面",
+      "expect": {
+        "isFood": true,
+        "minItems": 2,
+        "caloriesRange": [300, 650],
+        "proteinMin": 18
+      },
+      "mockResponse": "{\"isFood\":true,\"mealName\":\"番茄虾仁意面\",\"confidence\":\"medium\",\"items\":[{\"name\":\"番茄意面\",\"portionNote\":\"熟重一盘\",\"gramsMin\":220,\"gramsMax\":260,\"grams\":240,\"caloriesMin\":310,\"caloriesMax\":360,\"calories\":335,\"proteinMin\":12,\"proteinMax\":15,\"protein\":13.5,\"fatMin\":8,\"fatMax\":12,\"fat\":10,\"carbsMin\":45,\"carbsMax\":55,\"carbs\":50},{\"name\":\"虾仁\",\"portionNote\":\"去壳\",\"gramsMin\":60,\"gramsMax\":80,\"grams\":70,\"caloriesMin\":60,\"caloriesMax\":80,\"calories\":70,\"proteinMin\":13,\"proteinMax\":17,\"protein\":15,\"fatMin\":0.5,\"fatMax\":1,\"fat\":0.8,\"carbsMin\":0,\"carbsMax\":1,\"carbs\":0.5}],\"tip\":\"碳水适中，建议搭配一份绿叶菜。\"}"
+    },
+    {
+      "id": "meal_yogurt_snack",
+      "category": "希腊酸奶莓果加餐",
+      "mode": "vision",
+      "image": "web/assets/sample/snack.webp",
+      "note": "酸奶加水果",
+      "expect": {
+        "isFood": true,
+        "minItems": 2,
+        "caloriesRange": [140, 340],
+        "proteinMin": 10
+      },
+      "mockResponse": "{\"isFood\":true,\"mealName\":\"希腊酸奶莓果杯\",\"confidence\":\"high\",\"items\":[{\"name\":\"无糖希腊酸奶\",\"portionNote\":\"1杯\",\"gramsMin\":140,\"gramsMax\":160,\"grams\":150,\"caloriesMin\":135,\"caloriesMax\":155,\"calories\":145,\"proteinMin\":14,\"proteinMax\":16,\"protein\":15,\"fatMin\":6.5,\"fatMax\":8,\"fat\":7.2,\"carbsMin\":5,\"carbsMax\":7,\"carbs\":6},{\"name\":\"草莓蓝莓混合\",\"portionNote\":\"一把\",\"gramsMin\":100,\"gramsMax\":120,\"grams\":110,\"caloriesMin\":45,\"caloriesMax\":58,\"calories\":50,\"proteinMin\":0.7,\"proteinMax\":1,\"protein\":0.8,\"fatMin\":0.3,\"fatMax\":0.5,\"fat\":0.4,\"carbsMin\":11,\"carbsMax\":13,\"carbs\":12}],\"tip\":\"非常适合作为训练后加餐。\"}"
+    },
+    {
+      "id": "text_import_takeout",
+      "category": "外卖文字整理",
+      "mode": "text_import",
+      "text": "黄焖鸡米饭外卖一份：白米饭 200g 约 230 kcal；带骨鸡腿肉 150g 约 310 kcal；土豆青椒香菇 120g 约 140 kcal；浓汁油脂估算 90 kcal。合计约 770 kcal，误差±20%。",
+      "expect": {
+        "isFood": true,
+        "minItems": 3,
+        "caloriesRange": [680, 860],
+        "proteinMin": 25
+      },
+      "mockResponse": "{\"isFood\":true,\"mealName\":\"黄焖鸡米饭外卖\",\"confidence\":\"medium\",\"items\":[{\"name\":\"白米饭\",\"portionNote\":\"200g\",\"gramsMin\":190,\"gramsMax\":210,\"grams\":200,\"caloriesMin\":220,\"caloriesMax\":240,\"calories\":230,\"proteinMin\":4.5,\"proteinMax\":5.5,\"protein\":5,\"fatMin\":0.5,\"fatMax\":1,\"fat\":0.6,\"carbsMin\":48,\"carbsMax\":54,\"carbs\":51},{\"name\":\"黄焖鸡腿肉\",\"portionNote\":\"150g\",\"gramsMin\":140,\"gramsMax\":160,\"grams\":150,\"caloriesMin\":290,\"caloriesMax\":330,\"calories\":310,\"proteinMin\":26,\"proteinMax\":32,\"protein\":29,\"fatMin\":17,\"fatMax\":22,\"fat\":19.5,\"carbsMin\":4,\"carbsMax\":6,\"carbs\":5},{\"name\":\"土豆青椒香菇与浓汁\",\"portionNote\":\"含汤汁油\",\"gramsMin\":110,\"gramsMax\":140,\"grams\":125,\"caloriesMin\":200,\"caloriesMax\":260,\"calories\":230,\"proteinMin\":2.5,\"proteinMax\":3.5,\"protein\":3,\"fatMin\":10,\"fatMax\":14,\"fat\":12,\"carbsMin\":22,\"carbsMax\":28,\"carbs\":25}],\"tip\":\"热量来自原文，宏量已按常见外卖做法补齐，误差约 ±20%。\"}"
+    },
+    {
+      "id": "nutrition_label_kj_convert",
+      "category": "包装营养成分表 kJ 换算",
+      "mode": "label",
+      "expect": {
+        "isLabel": true,
+        "basisGrams": 100,
+        "caloriesRange": [390, 415]
+      },
+      "mockResponse": "{\"isLabel\":true,\"productName\":\"高纤即食燕麦脆\",\"basisGrams\":100,\"unit\":\"g\",\"packageGrams\":300,\"energyKj\":1680,\"caloriesPerBasis\":402,\"proteinPerBasis\":12.5,\"fatPerBasis\":8.2,\"carbsPerBasis\":68.0,\"note\":\"1680kJ ÷ 4.184 ≈ 402kcal\"}"
+    },
+    {
+      "id": "workout_text_multi",
+      "category": "自然语言描述多条运动",
+      "mode": "workout_text",
+      "text": "早上在公园慢跑 35 分钟大约 5.5 公里，晚上做了 25 分钟核心力量和 15 分钟拉伸",
+      "expect": {
+        "isWorkout": true,
+        "minItems": 2,
+        "minTotalMinutes": 60
+      },
+      "mockResponse": "{\"isWorkout\":true,\"summary\":\"慢跑、核心力量与拉伸共 3 项\",\"items\":[{\"type\":\"run\",\"minutes\":35,\"calories\":290,\"date\":\"2026-12-29\",\"time\":\"07:30\",\"note\":\"公园慢跑 5.5 km\"},{\"type\":\"strength\",\"minutes\":25,\"calories\":125,\"date\":\"2026-12-29\",\"time\":\"19:30\",\"note\":\"核心力量训练\"},{\"type\":\"yoga\",\"minutes\":15,\"calories\":42,\"date\":\"2026-12-29\",\"time\":\"20:00\",\"note\":\"训练后拉伸\"}]}"
+    },
+    {
+      "id": "non_food_rejection",
+      "category": "非食物干扰边界",
+      "mode": "non_food",
+      "expect": {
+        "isFood": false
+      },
+      "mockResponse": "{\"isFood\":false,\"reason\":\"图片中是桌面键盘与水杯，没有可估算的食物。\"}"
+    }
+  ]
+}

@@ -19,8 +19,8 @@ import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
 
 /**
- * Keeps the user's API key encrypted with an Android Keystore AES-GCM key.
- * The key is never returned to JavaScript and never included in backups.
+ * Keeps the user's chat and optional separate vision API keys encrypted with
+ * an Android Keystore AES-256-GCM key. Plain keys never return to JavaScript.
  */
 final class ApiConfigStore {
     private static final String PREFS = "shike_api_config";
@@ -30,6 +30,11 @@ final class ApiConfigStore {
     private static final String BASE_URL = "base_url";
     private static final String MODEL = "model";
     private static final String VISION_MODEL = "vision_model";
+    private static final String VISION_SEPARATE = "vision_separate";
+    private static final String VISION_BASE_URL = "vision_base_url";
+    private static final String VISION_KEY_CIPHER = "vision_key_cipher";
+    private static final String VISION_KEY_MASK = "vision_key_mask";
+
     private final SharedPreferences prefs;
     private final Object lock = new Object();
 
@@ -45,23 +50,35 @@ final class ApiConfigStore {
         synchronized (lock) {
             JSONObject m = new JSONObject();
             try {
-                boolean configured = prefs.contains(KEY_CIPHER)
-                        && !prefs.getString(BASE_URL, "").isEmpty()
-                        && !prefs.getString(MODEL, "").isEmpty();
+                String baseUrl = prefs.getString(BASE_URL, "");
+                String model = prefs.getString(MODEL, "");
+                String visionModel = prefs.getString(VISION_MODEL, "");
+                if (visionModel.isEmpty()) visionModel = model;
+                boolean configured = prefs.contains(KEY_CIPHER) && !baseUrl.isEmpty() && !model.isEmpty();
+                boolean visionSeparate = prefs.getBoolean(VISION_SEPARATE, false);
+                String visionBaseUrl = prefs.getString(VISION_BASE_URL, "");
+                boolean visionConfigured = visionSeparate
+                        ? (prefs.contains(VISION_KEY_CIPHER) && !visionBaseUrl.isEmpty() && !visionModel.isEmpty())
+                        : configured;
+
                 m.put("configured", configured);
                 m.put("masked", prefs.getString(KEY_MASK, ""));
-                m.put("baseUrl", prefs.getString(BASE_URL, ""));
-                m.put("model", prefs.getString(MODEL, ""));
-                String vision = prefs.getString(VISION_MODEL, "");
-                m.put("visionModel", vision.isEmpty() ? prefs.getString(MODEL, "") : vision);
-            } catch (Exception ignored) { /* JSONObject.put only throws for non-finite numbers */ }
+                m.put("baseUrl", baseUrl);
+                m.put("model", model);
+                m.put("visionModel", visionModel);
+                m.put("visionSeparate", visionSeparate);
+                m.put("visionBaseUrl", visionBaseUrl);
+                m.put("visionMasked", prefs.getString(VISION_KEY_MASK, ""));
+                m.put("visionConfigured", visionConfigured);
+            } catch (Exception ignored) { }
             return m;
         }
     }
 
     String metaJson() { return meta().toString(); }
 
-    JSONObject saveConfig(String baseUrlRaw, String apiKeyRaw, String modelRaw, String visionRaw) throws ConfigException {
+    JSONObject saveConfig(String baseUrlRaw, String apiKeyRaw, String modelRaw, String visionRaw,
+                          boolean visionSeparate, String visionBaseUrlRaw, String visionApiKeyRaw) throws ConfigException {
         String baseUrl = normalizeBaseUrl(baseUrlRaw);
         String model = clean(modelRaw, 160);
         if (model.isEmpty()) throw new ConfigException("请填写对话模型名称。");
@@ -69,49 +86,95 @@ final class ApiConfigStore {
         if (vision.isEmpty()) vision = model;
         String key = apiKeyRaw == null ? "" : apiKeyRaw.trim();
         if (key.length() > 500) throw new ConfigException("API Key 过长，请检查是否粘贴了多余内容。");
+
+        String vBaseUrl = "";
+        String vKey = visionApiKeyRaw == null ? "" : visionApiKeyRaw.trim();
+        if (vKey.length() > 500) throw new ConfigException("识图 API Key 过长。");
+        if (visionSeparate) {
+            vBaseUrl = normalizeBaseUrl(visionBaseUrlRaw);
+            if (clean(visionRaw, 160).isEmpty()) throw new ConfigException("独立识图模式请填写识图模型名称。");
+        }
+
         synchronized (lock) {
             SharedPreferences.Editor edit = prefs.edit()
                     .putString(BASE_URL, baseUrl)
                     .putString(MODEL, model)
-                    .putString(VISION_MODEL, vision);
+                    .putString(VISION_MODEL, vision)
+                    .putBoolean(VISION_SEPARATE, visionSeparate)
+                    .putString(VISION_BASE_URL, vBaseUrl);
+
             if (!key.isEmpty()) {
                 try {
                     edit.putString(KEY_CIPHER, encrypt(key));
                     edit.putString(KEY_MASK, maskKey(key));
                 } catch (Exception e) {
-                    throw new ConfigException("无法安全保存 API Key，请重试。");
+                    throw new ConfigException("无法安全保存对话 API Key，请重试。");
                 }
             } else if (!prefs.contains(KEY_CIPHER)) {
-                throw new ConfigException("请填写 API Key。");
+                throw new ConfigException("请填写对话 API Key。");
+            }
+
+            if (visionSeparate) {
+                if (!vKey.isEmpty()) {
+                    try {
+                        edit.putString(VISION_KEY_CIPHER, encrypt(vKey));
+                        edit.putString(VISION_KEY_MASK, maskKey(vKey));
+                    } catch (Exception e) {
+                        throw new ConfigException("无法安全保存识图 API Key，请重试。");
+                    }
+                } else if (!prefs.contains(VISION_KEY_CIPHER)) {
+                    throw new ConfigException("独立识图模式请填写识图 API Key。");
+                }
             }
             if (!edit.commit()) throw new ConfigException("保存设置失败，请重试。");
         }
         return meta();
     }
 
-    JSONObject clearKey() {
+    JSONObject clearKey() { return clearKeySlot("chat"); }
+
+    JSONObject clearKeySlot(String slot) {
         synchronized (lock) {
-            prefs.edit().remove(KEY_CIPHER).remove(KEY_MASK).commit();
+            SharedPreferences.Editor edit = prefs.edit();
+            if ("vision".equals(slot)) {
+                edit.remove(VISION_KEY_CIPHER).remove(VISION_KEY_MASK);
+            } else if ("all".equals(slot)) {
+                edit.remove(KEY_CIPHER).remove(KEY_MASK).remove(VISION_KEY_CIPHER).remove(VISION_KEY_MASK);
+            } else {
+                edit.remove(KEY_CIPHER).remove(KEY_MASK);
+            }
+            edit.commit();
         }
         return meta();
     }
 
-    String getBaseUrl() {
-        synchronized (lock) { return prefs.getString(BASE_URL, ""); }
+    String getBaseUrl() { synchronized (lock) { return prefs.getString(BASE_URL, ""); } }
+    String getVisionBaseUrl() { synchronized (lock) { return prefs.getString(VISION_BASE_URL, ""); } }
+    boolean isVisionSeparate() { synchronized (lock) { return prefs.getBoolean(VISION_SEPARATE, false); } }
+    boolean hasStoredKey() { synchronized (lock) { return prefs.contains(KEY_CIPHER); } }
+    boolean hasStoredVisionKey() { synchronized (lock) { return prefs.contains(VISION_KEY_CIPHER); } }
+
+    String getEndpointBaseUrl(String kind) {
+        synchronized (lock) {
+            if ("vision".equals(kind) && prefs.getBoolean(VISION_SEPARATE, false)) {
+                return prefs.getString(VISION_BASE_URL, "");
+            }
+            return prefs.getString(BASE_URL, "");
+        }
     }
 
-    String getModel() {
-        synchronized (lock) { return prefs.getString(MODEL, ""); }
+    String readKeyForKind(String kind) throws ConfigException {
+        if ("vision".equals(kind) && isVisionSeparate()) return readVisionKey();
+        return readKey();
     }
 
-    boolean hasStoredKey() {
-        synchronized (lock) { return prefs.contains(KEY_CIPHER); }
-    }
+    String readKey() throws ConfigException { return decryptPref(KEY_CIPHER, "还没有保存对话 API Key。"); }
+    String readVisionKey() throws ConfigException { return decryptPref(VISION_KEY_CIPHER, "还没有保存识图 API Key。"); }
 
-    String readKey() throws ConfigException {
+    private String decryptPref(String prefKey, String missingMsg) throws ConfigException {
         String cipherText;
-        synchronized (lock) { cipherText = prefs.getString(KEY_CIPHER, ""); }
-        if (cipherText.isEmpty()) throw new ConfigException("还没有保存 API Key。");
+        synchronized (lock) { cipherText = prefs.getString(prefKey, ""); }
+        if (cipherText.isEmpty()) throw new ConfigException(missingMsg);
         try {
             String[] parts = cipherText.split(":", 2);
             if (parts.length != 2) throw new IllegalArgumentException("bad ciphertext");
@@ -161,7 +224,6 @@ final class ApiConfigStore {
         return s.length() > max ? s.substring(0, max) : s;
     }
 
-    /** Mirrors SH.normalizeBaseUrl in the web bundle. Keys never go to plain HTTP except local test hosts. */
     static String normalizeBaseUrl(String raw) throws ConfigException {
         if (raw == null) throw new ConfigException("请填写 API 地址。");
         String s = raw.trim();

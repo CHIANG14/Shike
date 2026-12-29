@@ -6,37 +6,39 @@
 
 ![食刻 · 产品总览](docs/overview.png)
 
-> 总览图沿用 v1.0 的界面排布；v1.1.0 新增的运动记录主页视图、粘贴 AI 识图文字与云同步，v1.2.0 新增应用内「检查更新」，v1.3.0 升级教练为多会话全话题聊天并加入预测追问，v1.3.1 新增 DeepSeek API Key 获取引导并补充 iPhone 网页版 PWA，最新界面见下方[界面导览](#界面导览)。
+> 总览图沿用 v1.0 的界面排布；v1.1.0–v1.3.1 陆续新增运动记录周期视图、粘贴识图文字、Supabase 云同步、应用内更新、多会话教练与预测追问以及 iPhone PWA；**v2.0.0 全面升级为模块化双端健康助手**，新增常吃模板/一键复用、条码扫描与营养成分表 OCR、饮食周期统计与一键 AI 复盘、饮水与轻断食打卡、体脂与围度、**运动截图/文字描述 AI 录入**、SSE 流式教练与行动卡片、对话/识图双服务商、识餐偏好与参数、账号闭环/E2EE 端到端加密/照片云同步、CSV & Markdown 导出、Android Health Connect/桌面小组件/本地提醒/分享直达、iOS Swift 原生壳云编译与 AI 提示词回归评测集。
 
-## 在 iPhone 上使用（网页版 PWA）
+## v2.0.0 更新亮点
 
-目前没有 iOS 原生安装包，iPhone 请直接使用网页版 PWA：
+- **降低日常记录摩擦**：常吃食物/餐次模板与历史餐次「再吃一顿」（0 Token 复用）；包装食品条码实时扫码/离线常见包装库 + 背面「营养成分表」OCR（自动 kJ→kcal）；饮食页新增 7/30 天周期统计（热量达标率、宏量均线、热量缺口 vs 体重对照图）与一键 AI 饮食复盘；今日页新增饮水打卡与 14:10/16:8/18:6 轻断食计时；体重记录扩展体脂与腰/臀/胸/臂围度。
+- **截图或文字描述添加运动记录（新增）**：记运动支持「手动 / 文字描述 / 运动截图」三模式，可上传 Keep、Apple 健身、华为运动健康、佳明或跑步机截图，或直接自然语言描述多段训练，由 AI 拆成可勾选、可编辑的运动清单批量入账。
+- **升级 AI 体验**：教练接入 **SSE 流式逐字输出**（支持中途停止生成）；支持**对话模型与识图模型分服务商/独立密钥配置**；教练支持 `shike-action` **结构化行动卡片**（聊天中一键确认记餐/记运动/记饮水/记体重/调目标）；支持自定义识餐风格偏好（外食重油/减脂保守/控蛋白优先）与模型参数。
+- **云端与数据资产闭环**：账号面板补齐**修改密码、找回密码邮件、自助注销账号**（需在 Supabase 执行最新 [supabase/schema.sql](supabase/schema.sql)）；支持**端到端加密（E2EE，PBKDF2 + AES-256-GCM）**与可选**餐食照片云同步（Supabase Storage 私有桶）**；导出支持 **JSON 备份 / CSV 明细表 / Markdown 周期报告**。
+- **原生生态与工程演进**：前端重构为浏览器原生 **ES Modules**（零构建、零第三方依赖）；Android 端新增 **Health Connect（Android 14+）**、**桌面小组件（Widget）**、**本地温和提醒**、**系统分享直达图片识餐/识运动**（PWA 同步支持 Web Share Target）；新增原生 **iOS Swift 壳**（[ios/](ios/) + [GitHub Actions 云编译 `.ipa`](.github/workflows/ios-build.yml)）；内置 **AI 提示词回归评测集**（[tools/eval/](tools/eval/)）。
+
+## 在 iPhone 上使用（网页版 PWA / 原生壳云编译）
+
+iPhone 既可以直接使用免安装的网页版 PWA：
 
 **<https://chiang14.github.io/Shike/>**
 
-1. 在 iPhone 上用 **Safari** 打开上面的链接（不要在微信、抖音等内置浏览器里操作）。
-2. 点底部「分享」按钮，向上滑动，选择 **「添加到主屏幕」**，再点「添加」。
-3. 从主屏幕上的「食刻」图标打开，就会以全屏 App 方式运行。首次打开可点「先体验示例」；正式使用请到「我的」填写 AI 服务，并在「账号与云同步」登录。
-4. 已有 Android 记录：在 Android 的「我的 → 账号与云同步」登录并同步，iPhone 上登录同一个账号即可；也可以从 Android 导出 JSON 备份，传到 iPhone 后在网页版导入（照片与 API Key 不随备份迁移）。
+也可以通过仓库内新增的 [ios/](ios/) 原生 Swift 壳与 [.github/workflows/ios-build.yml](.github/workflows/ios-build.yml) 在 GitHub Actions（`macos-latest`）自动产出未签名 `.ipa`，配合 Sideloadly / SideStore 侧载或接入 TestFlight（原生 Keychain 双密钥加密、HealthKit 同步、无 CORS 限制）。
 
-如果不会获取 API Key：打开「我的 → AI 服务」，页面会显示「还没有 API Key？」说明卡片，点「去 DeepSeek 开放平台获取 API Key」即可在浏览器里打开 <https://platform.deepseek.com/>；首次打开还会默认选好 DeepSeek 并预填地址与模型，只需要粘贴 Key。
-
-**网页版可以填写 API 实现 AI 对话，也可以登录账号同步数据。** AI 识餐、粘贴整理、教练对话与预测追问都可用；在「我的 → AI 服务」选择预设（DeepSeek / 硅基流动 / 阿里云百炼 / OpenAI / OpenRouter）或自定义，填写 API 地址、模型与 API Key，保存后请求由浏览器直接发往你填写的服务商。账号登录沿用同一个 Supabase 项目，可与 Android 版多设备合并同步。
-
-限制：网页版的 API Key 保存在浏览器本地存储中（不是系统 Keystore）；Safari 与主屏幕 App 的本地数据分开保存；没有 App Store 包，不能应用内安装 Android APK；网页版会随站点更新，离线只能查看已缓存内容。完整说明与已知边界见[网页版 PWA 与 iPhone 使用](#网页版-pwa-与-iphone-使用)。
+1. 网页版用法：在 iPhone 上用 **Safari** 打开上面的链接 → 点底部「分享」→ **「添加到主屏幕」** →「添加」。
+2. 已有 Android 记录：在「我的 → 账号与云同步」登录同一个 Supabase 账号即可多设备自动合并（支持端到端加密与可选照片云同步）。
 
 ## 直接安装（Android）
 
-- 安装包：[dist/shike-1.3.1.apk](dist/shike-1.3.1.apk)（[GitHub Release v1.3.1](https://github.com/CHIANG14/Shike/releases/tag/v1.3.1)）
-- 版本：`1.3.1`（versionCode 6）
-- 大小：703,782 字节（约 0.67 MiB）
-- SHA-256：`abcafa186fd25646fb95421a1a3f8183050fa0bea24c46e5c9ab3605041974c9`
-- 系统要求：Android 8.0 及以上（minSdk 26，targetSdk 34）；已在 Android 13（API 33）模拟器上实测核心流程
-- 权限：`INTERNET` 与 `REQUEST_INSTALL_PACKAGES`（后者仅用于应用内更新，必须经系统安装器由你确认）；相册/文件通过系统选择器读取，拍照交给系统相机，不申请全盘存储或相机权限
+- 安装包：[dist/shike-2.0.0.apk](dist/shike-2.0.0.apk)
+- 版本：`2.0.0`（versionCode 7）
+- 大小：774,403 字节（约 0.74 MiB）
+- SHA-256：`c6c3511735073577be5969dc70578c311ff89d8f74cc71ad2cd4b8d8a51ab7fe`
+- 系统要求：Android 8.0 及以上（minSdk 26，targetSdk 34，compileSdk 35；Health Connect 系统 API 需 Android 14+）
+- 权限：`INTERNET`、`REQUEST_INSTALL_PACKAGES`（应用内更新）、`POST_NOTIFICATIONS`（可选温和提醒）、`health.READ_STEPS` / `health.READ_ACTIVE_CALORIES_BURNED`（可选健康同步）
 - 签名：自签名发布证书，证书主题 `CN=Shike, OU=Mobile, O=Shike, L=Shanghai, ST=Shanghai, C=CN`，APK Signature Scheme v2 + v3 验证通过
 
 ```powershell
-adb install -r .\dist\shike-1.3.1.apk
+adb install -r .\dist\shike-2.0.0.apk
 ```
 
 也可以把 APK 发送到手机上，允许“安装未知来源应用”后安装。首次打开会看到引导页；没有 API Key 也可以先点**先体验示例**，体验完整界面与示例识别结果。

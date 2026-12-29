@@ -1,5 +1,5 @@
-/* Browser/PWA helpers. The Android WebView uses its own native bridge instead. */
-(function () {
+/* Browser/PWA helpers: SW registration, install prompt & Web Share Target support. */
+export function initPwa() {
   const native = !!(window.NutriNative && typeof window.NutriNative.getApiMeta === 'function');
   const ua = navigator.userAgent || '';
   const isIOS = /iphone|ipad|ipod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -48,4 +48,4 @@
       });
     }).catch((err) => { try { console.warn('Service worker registration failed:', err); } catch (e) {} });
   });
-})();
+}

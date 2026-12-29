@@ -1,0 +1,36 @@
+name: Shike
+options:
+  bundleIdPrefix: com.shike
+  deploymentTarget:
+    iOS: "15.4"
+  xcodeVersion: "16.0"
+  createIntermediateGroups: true
+
+targets:
+  Shike:
+    type: application
+    platform: iOS
+    deploymentTarget: "15.4"
+    sources:
+      - path: Shike
+      - path: ../web
+        name: www
+        type: folder
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.shike.app
+        PRODUCT_NAME: Shike
+        MARKETING_VERSION: "2.0.0"
+        CURRENT_PROJECT_VERSION: "7"
+        SWIFT_VERSION: "5.0"
+        INFOPLIST_FILE: Shike/Info.plist
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGNING_ALLOWED: "NO"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    dependencies:
+      - sdk: WebKit.framework
+      - sdk: Security.framework
+      - sdk: HealthKit.framework
+      - sdk: UserNotifications.framework
+      - sdk: UniformTypeIdentifiers.framework
