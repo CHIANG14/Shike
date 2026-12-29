@@ -1,0 +1,43 @@
+name: Publish GitHub Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Publish Release with Android APK
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VER="${TAG#v}"
+          APK="dist/shike-${VER}.apk"
+          if [ ! -f "$APK" ]; then
+            echo "APK not found: $APK" >&2
+            exit 1
+          fi
+          NOTES=$(cat <<EOF
+          ## 食刻 Shike ${TAG}
+
+          - **降低日常记录摩擦**：常吃食物/餐次模板与历史餐次「再吃一顿」（0 Token 复用）；包装食品条码扫描/离线常见库与背面「营养成分表」OCR（自动 kJ→kcal）；饮食 7/30 天周期统计（达标率、宏量均线、热量缺口 vs 体重对照图）与一键 AI 复盘；饮水打卡、轻断食计时与体脂/围度记录。
+          - **运动截图 / 文字描述 AI 录入**：支持上传 Keep / Apple 健身 / 华为运动健康 / 跑步机截图或自然语言描述多段运动，AI 解析为可勾选可微调清单批量入账。
+          - **AI 体验升级**：教练支持 SSE 流式逐字输出与中途停止；支持对话与识图分服务商独立密钥配置；支持聊天中一键确认记餐/记运动/记饮水/记体重/调目标的行动卡片；支持自定义识餐风格偏好与模型参数。
+          - **云端与数据资产闭环**：支持修改密码、找回密码邮件、自助注销账号、端到端加密（E2EE）云同步与可选餐食照片云同步；支持 JSON / CSV / Markdown 多格式导出。
+          - **原生生态与架构演进**：前端重构为原生 ES Modules；Android 端新增 Health Connect（Android 14+）、桌面小组件、本地温和提醒与系统分享直达；新增 iOS Swift 原生壳云编译与 AI 回归评测集。
+          EOF
+          )
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK" --clobber
+          else
+            gh release create "$TAG" "$APK" --title "食刻 ${TAG}" --notes "$NOTES" --latest
+          fi
